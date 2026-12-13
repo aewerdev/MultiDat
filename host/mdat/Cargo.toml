@@ -3,7 +3,7 @@ name = "mdat"
 version = "0.1.0"
 edition = "2021"
 description = "MultiDat host tool: build, load and run programs on MultiDat boards"
-license = "BSD-2-Clause"
+license = "BSD-3-Clause"
 
 [dependencies]
 anyhow = "1"

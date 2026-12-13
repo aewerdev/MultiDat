@@ -2,7 +2,7 @@
 name = "rcc"
 version = "0.1.0"
 edition = "2021"
-license = "BSD-2-Clause"
+license = "BSD-3-Clause"
 description = "RCC — Robustly Compactized C: однопроходный компилятор подмножества C/C++ в машинный код Xtensa (ESP32), без кучи"
 
 [dependencies]

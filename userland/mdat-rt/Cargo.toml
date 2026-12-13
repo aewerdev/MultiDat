@@ -2,7 +2,7 @@
 name = "mdat-rt"
 version = "0.1.0"
 edition = "2021"
-license = "BSD-2-Clause"
+license = "BSD-3-Clause"
 description = "MultiDat: среда выполнения программ (аналог crt0 + libc)"
 
 [dependencies]

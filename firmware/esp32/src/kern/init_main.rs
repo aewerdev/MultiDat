@@ -43,7 +43,7 @@ static mut INIT_STACK: KStack<INIT_STACK_SIZE> = KStack([0; INIT_STACK_SIZE]);
 
 fn print_caddr() {
     crate::kprintf!(
-        "Copyright (c) 2026 MultiDat contributors. BSD-2-Clause.\n\
+        "Copyright (c) 2026 MultiDat contributors. BSD-3-Clause.\n\
          Архитектура по мотивам 4.4BSD, FreeBSD и NetBSD.\n\
          {} {} ({}): ESP32 Xtensa LX6 @ {} МГц, hz={}\n",
         OSTYPE,

@@ -2,7 +2,7 @@
 name = "mdat-abi"
 version = "0.1.0"
 edition = "2021"
-license = "BSD-2-Clause"
+license = "BSD-3-Clause"
 description = "MultiDat: общий ABI ядра и программ (таблица системных вызовов, номера сигналов, errno)"
 
 [dependencies]

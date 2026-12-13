@@ -3,7 +3,7 @@ name = "mdat-studio"
 version = "0.1.0"
 edition = "2021"
 description = "MultiDat Studio: GTK-приложение для работы с платами MultiDat и RCC"
-license = "BSD-2-Clause"
+license = "BSD-3-Clause"
 rust-version = "1.92"
 
 [dependencies]
