@@ -1,0 +1,3 @@
+[toolchain]
+# gtk4-rs 0.11 требует rustc >= 1.92.
+channel = "1.100.1"

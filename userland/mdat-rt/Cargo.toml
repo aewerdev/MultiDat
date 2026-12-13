@@ -1,0 +1,9 @@
+[package]
+name = "mdat-rt"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-2-Clause"
+description = "MultiDat: среда выполнения программ (аналог crt0 + libc)"
+
+[dependencies]
+mdat-abi = { path = "../../abi" }

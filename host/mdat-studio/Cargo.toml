@@ -1,0 +1,19 @@
+[package]
+name = "mdat-studio"
+version = "0.1.0"
+edition = "2021"
+description = "MultiDat Studio: GTK-приложение для работы с платами MultiDat и RCC"
+license = "BSD-2-Clause"
+rust-version = "1.92"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
+sourceview5 = "0.11"
+async-channel = "2"
+anyhow = "1"
+mdat = { path = "../mdat" }
+rcc = { path = "../../rcc", features = ["std"] }
+
+[profile.release]
+opt-level = 2

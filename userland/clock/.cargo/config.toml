@@ -1,0 +1,8 @@
+# Программа MultiDat: машинный код Xtensa для ESP32, без std.
+# Собирать через `mdat build`/`mdat run` — они добавят скрипт компоновки слота.
+[build]
+target = "xtensa-esp32-none-elf"
+
+[unstable]
+build-std = ["core"]
+build-std-features = ["compiler-builtins-mem"]
