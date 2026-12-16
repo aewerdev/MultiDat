@@ -6,4 +6,4 @@ abcab2
 12304
 aXc
 7 4
-[error строка 38: индекс вне границ (5 при размере 5)]
+[error line 38: index out of bounds (5 with size 5)]

@@ -19,6 +19,9 @@ pub struct Tty {
     tx: Option<UartTx<'static, Blocking>>,
     rx: Option<UartRx<'static, Blocking>>,
     pub echo: bool,
+    /// Неканонический режим (`-icanon -isig -echo`, как `cfmakeraw`): байты
+    /// идут программе сразу, ^C не превращается в сигнал. Для vi и паролей.
+    pub raw: bool,
     line: [u8; LINE_MAX],
     linelen: usize,
     last_cr: bool,
@@ -33,10 +36,11 @@ pub struct Tty {
     pub rx_dropped: u32,
 }
 
-static TTY: Mutex<RefCell<Tty>> = Mutex::new(RefCell::new(Tty {
+const EMPTY: Tty = Tty {
     tx: None,
     rx: None,
     echo: true,
+    raw: false,
     line: [0; LINE_MAX],
     linelen: 0,
     last_cr: false,
@@ -47,7 +51,43 @@ static TTY: Mutex<RefCell<Tty>> = Mutex::new(RefCell::new(Tty {
     fg_pid: 0,
     rx_bytes: 0,
     rx_dropped: 0,
-}));
+};
+
+static TTY: Mutex<RefCell<Tty>> = Mutex::new(RefCell::new(EMPTY));
+static PTY: Mutex<RefCell<Tty>> = Mutex::new(RefCell::new(EMPTY));
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+static REMOTE: AtomicBool = AtomicBool::new(false);
+
+pub fn select_remote(on: bool) { REMOTE.store(on, Relaxed); }
+pub fn remote() -> bool { REMOTE.load(Relaxed) }
+
+pub fn with_device<R>(ssh: bool, f: impl FnOnce(&mut Tty) -> R) -> R {
+    let device = if ssh { &PTY } else { &TTY };
+    critical_section::with(|cs| f(&mut device.borrow_ref_mut(cs)))
+}
+
+pub fn pty_reset(echo: bool) {
+    with_device(true, |t| {
+        *t = EMPTY;
+        t.echo = echo;
+    });
+}
+
+pub fn pty_input(bytes: &[u8], shell: u16) {
+    let mut ev = TtyEvents::default();
+    let target = with_device(true, |t| {
+        for &b in bytes { t.input(b, &mut ev); }
+        if t.fg_pid == 0 { shell } else { t.fg_pid }
+    });
+    super::with_kernel(|k| {
+        if ev.lines { k.wakeup(super::proc::CHAN_TTYIN); }
+        if ev.intr {
+            if let Some(i) = k.pfind(target) {
+                if k.procs[i].remote { k.psignal(i, mdat_abi::sig::SIGINT); }
+            }
+        }
+    });
+}
 
 pub fn tty_attach(rx: UartRx<'static, Blocking>, tx: UartTx<'static, Blocking>) {
     critical_section::with(|cs| {
@@ -58,7 +98,7 @@ pub fn tty_attach(rx: UartRx<'static, Blocking>, tx: UartTx<'static, Blocking>) 
 }
 
 pub fn with_tty<R>(f: impl FnOnce(&mut Tty) -> R) -> R {
-    critical_section::with(|cs| f(&mut TTY.borrow_ref_mut(cs)))
+    with_device(remote(), f)
 }
 
 fn putc_raw(b: u8) {
@@ -84,6 +124,13 @@ fn putc_raw(b: u8) {
 
 /// Вывод на консоль с ONLCR.
 pub fn tty_write(bytes: &[u8]) {
+    if remote() {
+        return super::sshd::write(bytes);
+    }
+    uart_write(bytes);
+}
+
+pub fn uart_write(bytes: &[u8]) {
     for &b in bytes {
         if b == b'\n' {
             putc_raw(b'\r');
@@ -96,6 +143,9 @@ impl Tty {
     fn echo_bytes(&mut self, s: &[u8]) {
         if !self.echo {
             return;
+        }
+        if self.tx.is_none() {
+            super::sshd::echo(s);
         }
         if let Some(tx) = self.tx.as_mut() {
             for &b in s {
@@ -119,6 +169,15 @@ impl Tty {
 
     fn input(&mut self, c: u8, ev: &mut TtyEvents) {
         self.rx_bytes = self.rx_bytes.wrapping_add(1);
+        if self.raw {
+            if self.inq_free() > 0 {
+                self.inq_push(c);
+                ev.lines = true;
+            } else {
+                self.rx_dropped += 1;
+            }
+            return;
+        }
         let was_cr = core::mem::replace(&mut self.last_cr, c == b'\r');
         match c {
             0x03 => {
@@ -243,7 +302,46 @@ pub fn tty_poll() -> TtyEvents {
 
 impl Tty {
     pub fn has_line(&self) -> bool {
-        self.nlines > 0
+        if self.raw {
+            self.head < self.tail
+        } else {
+            self.nlines > 0
+        }
+    }
+
+    pub fn take_byte(&mut self) -> Option<u8> {
+        if self.head < self.tail {
+            let b = self.inq[self.head % INQ_SIZE];
+            self.head += 1;
+            Some(b)
+        } else {
+            None
+        }
+    }
+
+    /// Включить/выключить сырой режим (очередь ввода сбрасывается).
+    pub fn set_raw(&mut self, on: bool) {
+        self.raw = on;
+        self.flush_input();
+    }
+}
+
+/// Прочитать один байт в сыром режиме. Ok(None) — таймаут (`timo` тиков, 0 — ждать).
+pub fn ttgetc(timo: u32) -> Result<Option<u8>, i32> {
+    use super::kern_synch::tsleep_unless;
+    use super::proc::CHAN_TTYIN;
+    loop {
+        if remote() && super::sshd::hung_up() { return Ok(None); }
+        if let Some(b) = with_tty(|t| t.take_byte()) {
+            return Ok(Some(b));
+        }
+        let e = tsleep_unless(CHAN_TTYIN, "ttyin", true, timo, |_| with_tty(|t| t.has_line()));
+        if e == mdat_abi::errno::EWOULDBLOCK {
+            return Ok(None);
+        }
+        if e != 0 {
+            return Err(e);
+        }
     }
 }
 
@@ -253,6 +351,7 @@ pub fn ttread(out: &mut [u8], timo: u32) -> Result<Option<usize>, i32> {
     use super::kern_synch::tsleep_unless;
     use super::proc::CHAN_TTYIN;
     loop {
+        if remote() && super::sshd::hung_up() { return Ok(None); }
         if let Some(r) = with_tty(|t| t.take_line(out)) {
             return Ok(r);
         }

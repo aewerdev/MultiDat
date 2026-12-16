@@ -7,6 +7,7 @@
 
 extern crate std;
 
+use mdat_lang::tr;
 use crate::abi::{RT_COUNT, STACK_MARGIN};
 use crate::rt::{self, Env};
 use crate::{compile, CodeSink, CompileError, Output, Target, Workspace};
@@ -56,6 +57,8 @@ struct Mem {
     stack: Vec<u8>,
     brk: u32,
     live: BTreeMap<u32, u32>,
+    /// Свободные блоки ниже `brk` (адрес → размер), соседние слиты.
+    holes: BTreeMap<u32, u32>,
     peak: u32,
     input: Box<dyn FnMut() -> Option<u8> + Send>,
     unget: Option<u8>,
@@ -63,6 +66,35 @@ struct Mem {
     args: Vec<u8>,
     rng: u32,
     steps: u64,
+    /// Сокеты `<mtools.h>`: в эмуляторе — настоящие сокеты хоста.
+    socks: Vec<Option<HwSock>>,
+    pins: [i8; 40],
+}
+
+enum HwSock {
+    Listen(std::net::TcpListener),
+    Stream(std::net::TcpStream),
+}
+
+impl Mem {
+    fn sock_add(&mut self, s: HwSock) -> i32 {
+        match self.socks.iter().position(|x| x.is_none()) {
+            Some(i) => {
+                self.socks[i] = Some(s);
+                i as i32
+            }
+            None => {
+                self.socks.push(Some(s));
+                self.socks.len() as i32 - 1
+            }
+        }
+    }
+
+    fn put_str(out: &mut [u8], s: &str) -> i32 {
+        let n = s.len().min(out.len());
+        out[..n].copy_from_slice(&s.as_bytes()[..n]);
+        n as i32
+    }
 }
 
 impl Mem {
@@ -76,7 +108,7 @@ impl Mem {
         } else if (STACK..STACK + STACK_CAP as u32).contains(&a) {
             (&mut self.stack, STACK)
         } else {
-            panic::panic_any(Stop::Fail(format!("обращение к памяти вне областей: {a:#010x}")));
+            panic::panic_any(Stop::Fail(tr!(format, "memory access outside mapped regions at {a:#010x}", "обращение к памяти вне областей: {a:#010x}")));
         };
         &mut v[(a - base) as usize]
     }
@@ -85,13 +117,13 @@ impl Mem {
 impl Env for Mem {
     fn r32(&mut self, a: u32) -> u32 {
         if a % 4 != 0 {
-            panic::panic_any(Stop::Fail(format!("невыровненное 32-битное чтение {a:#x}")));
+            panic::panic_any(Stop::Fail(tr!(format, "unaligned 32-bit read at {a:#x}", "невыровненное 32-битное чтение {a:#x}")));
         }
         u32::from_le_bytes([*self.slot(a), *self.slot(a + 1), *self.slot(a + 2), *self.slot(a + 3)])
     }
     fn w32(&mut self, a: u32, v: u32) {
         if a % 4 != 0 {
-            panic::panic_any(Stop::Fail(format!("невыровненная 32-битная запись {a:#x}")));
+            panic::panic_any(Stop::Fail(tr!(format, "unaligned 32-bit write at {a:#x}", "невыровненная 32-битная запись {a:#x}")));
         }
         for (k, b) in v.to_le_bytes().into_iter().enumerate() {
             *self.slot(a + k as u32) = b;
@@ -110,8 +142,23 @@ impl Env for Mem {
         if mine + n > HEAP_LIMIT || (self.brk - HEAP) as usize + n as usize > HEAP_CAP {
             return 0;
         }
-        let p = self.brk;
-        self.brk += n;
+        // Первый подходящий свободный блок (first-fit, как subr_heap в ядре),
+        // иначе — с вершины.
+        let hole = self.holes.iter().find(|&(_, &sz)| sz >= n).map(|(&a, &sz)| (a, sz));
+        let p = match hole {
+            Some((a, sz)) => {
+                self.holes.remove(&a);
+                if sz > n {
+                    self.holes.insert(a + n, sz - n);
+                }
+                a
+            }
+            None => {
+                let p = self.brk;
+                self.brk += n;
+                p
+            }
+        };
         // Мусор в новой памяти — чтобы ловить чтение неинициализированного.
         for k in 0..n {
             self.heap[(p - HEAP + k) as usize] = 0xa5;
@@ -121,8 +168,28 @@ impl Env for Mem {
         p
     }
     fn free(&mut self, a: u32) {
-        if self.live.remove(&a).is_none() {
-            panic::panic_any(Stop::Fail(format!("free неизвестного блока {a:#x} (двойное освобождение?)")));
+        let Some(mut n) = self.live.remove(&a) else {
+            panic::panic_any(Stop::Fail(tr!(format,
+                "free of unknown block {a:#x} (double free?)",
+                "free неизвестного блока {a:#x} (двойное освобождение?)")));
+        };
+        // Слить с соседями; блок у вершины возвращается в `brk`.
+        let mut a = a;
+        if let Some((&pa, &pn)) = self.holes.range(..a).next_back() {
+            if pa + pn == a {
+                self.holes.remove(&pa);
+                a = pa;
+                n += pn;
+            }
+        }
+        if let Some(&nn) = self.holes.get(&(a + n)) {
+            self.holes.remove(&(a + n));
+            n += nn;
+        }
+        if a + n == self.brk {
+            self.brk = a;
+        } else {
+            self.holes.insert(a, n);
         }
     }
     fn out(&mut self, b: &[u8]) {
@@ -138,9 +205,9 @@ impl Env for Mem {
         self.unget = Some(c);
     }
     fn fail(&mut self, code: i32, line: i32, a: i32, b: i32) -> ! {
-        let mut m = format!("строка {line}: {}", rt::err_text(code));
+        let mut m = tr!(format, "line {line}: {}", "строка {line}: {}", rt::err_text(code));
         if code == crate::abi::err::INDEX {
-            m += &format!(" ({a} при размере {b})");
+            m += &tr!(format, " ({a} with size {b})", " ({a} при размере {b})");
         }
         panic::panic_any(Stop::Fail(m))
     }
@@ -163,6 +230,83 @@ impl Env for Mem {
         let n = self.args.len().min(buf.len());
         buf[..n].copy_from_slice(&self.args[..n]);
         n
+    }
+    fn hw(&mut self, op: i32, a: i32, b: i32, s: &[u8], out: &mut [u8]) -> i32 {
+        use crate::abi::hw::*;
+        use std::io::{Read, Write};
+        const EBADF: i32 = 9;
+        const EINVAL: i32 = 22;
+        const EPERM: i32 = 1;
+        let pin_ok = |p: i32| (0..40).contains(&p) && !matches!(p, 1 | 3 | 6..=11 | 20 | 24 | 28..=31);
+        match op {
+            PIN_MODE | DWRITE | DREAD if !pin_ok(a) => -EPERM,
+            PIN_MODE => {
+                tr!(std::eprintln, "[emulator] GPIO{a}: mode {b}", "[эмулятор] GPIO{a}: режим {b}");
+                0
+            }
+            DWRITE => {
+                let v = (b != 0) as i8;
+                if self.pins[a as usize] != v {
+                    tr!(std::eprintln, "[emulator] GPIO{a} = {}", "[эмулятор] GPIO{a} = {}", if v != 0 { "HIGH" } else { "LOW" });
+                }
+                self.pins[a as usize] = v;
+                0
+            }
+            DREAD => self.pins[a as usize].max(0) as i32,
+            WIFI_CONNECTED => 1,
+            WIFI_SSID => Self::put_str(out, tr!("emulator", "эмулятор")),
+            WIFI_IP => Self::put_str(out, "127.0.0.1"),
+            WIFI_RSSI => -50,
+            WIFI_MAC => Self::put_str(out, "02:00:00:00:00:01"),
+            HOSTNAME => Self::put_str(out, "emulator"),
+            UPTIME => (self.steps / 240_000_000) as i32,
+            TCP_LISTEN => match std::net::TcpListener::bind(("0.0.0.0", a as u16)) {
+                Ok(l) => {
+                    tr!(std::eprintln, "[emulator] tcpListen: opened port {a} on host", "[эмулятор] tcpListen: порт {a} открыт на хосте");
+                    self.sock_add(HwSock::Listen(l))
+                }
+                Err(_) => -48,
+            },
+            TCP_ACCEPT => match self.socks.get(a as usize) {
+                Some(Some(HwSock::Listen(l))) => match l.accept() {
+                    Ok((st, _)) => self.sock_add(HwSock::Stream(st)),
+                    Err(_) => -5,
+                },
+                _ => -EBADF,
+            },
+            TCP_CONNECT => {
+                let host = String::from_utf8_lossy(s).into_owned();
+                match std::net::TcpStream::connect((host.as_str(), b as u16)) {
+                    Ok(st) => self.sock_add(HwSock::Stream(st)),
+                    Err(_) => -61,
+                }
+            }
+            TCP_SEND => match self.socks.get_mut(a as usize) {
+                Some(Some(HwSock::Stream(st))) => match st.write_all(s) {
+                    Ok(()) => s.len() as i32,
+                    Err(_) => -32,
+                },
+                _ => -EBADF,
+            },
+            TCP_RECV => match self.socks.get_mut(a as usize) {
+                Some(Some(HwSock::Stream(st))) => st.read(out).map(|n| n as i32).unwrap_or(0),
+                _ => -EBADF,
+            },
+            TCP_PEER => match self.socks.get(a as usize) {
+                Some(Some(HwSock::Stream(st))) => match st.peer_addr() {
+                    Ok(p) => Self::put_str(out, &p.to_string()),
+                    Err(_) => 0,
+                },
+                _ => 0,
+            },
+            TCP_CLOSE => {
+                if let Some(x) = self.socks.get_mut(a as usize) {
+                    *x = None;
+                }
+                0
+            }
+            _ => -EINVAL,
+        }
     }
 }
 
@@ -201,10 +345,10 @@ impl Cpu {
             self.m.steps += 1;
             if self.m.steps & 0xffff == 0 {
                 if self.stop.load(Ordering::Relaxed) {
-                    panic::panic_any(Stop::Fail("остановлено".into()));
+                    panic::panic_any(Stop::Fail(tr!("stopped", "остановлено").into()));
                 }
                 if self.m.steps > self.max_steps {
-                    panic::panic_any(Stop::Fail("слишком долго (бесконечный цикл?)".into()));
+                    panic::panic_any(Stop::Fail(tr!("step limit exceeded (infinite loop?)", "слишком долго (бесконечный цикл?)").into()));
                 }
             }
             let w = self.fetch();
@@ -269,7 +413,7 @@ impl Cpu {
                     (2, 0xd) | (2, 0xf) => {
                         let (x, y) = (self.a(s) as i32, self.a(t) as i32);
                         if y == 0 {
-                            panic::panic_any(Stop::Fail("исключение IntegerDivideByZero".into()));
+                            panic::panic_any(Stop::Fail(tr!("IntegerDivideByZero exception", "исключение IntegerDivideByZero").into()));
                         }
                         self.set(r, if op2 == 0xd { x.wrapping_div(y) } else { x.wrapping_rem(y) } as u32);
                     }
@@ -294,7 +438,7 @@ impl Cpu {
                         let a = self.a(s).wrapping_add(imm8);
                         let v = self.a(t) as u8;
                         if (TEXT..TEXT + TEXT_CAP as u32).contains(&a) {
-                            panic::panic_any(Stop::Fail(format!("s8i в IRAM {a:#x}")));
+                            panic::panic_any(Stop::Fail(tr!(format, "s8i in IRAM at {a:#x}", "s8i в IRAM {a:#x}")));
                         }
                         self.m.w8(a, v);
                     }
@@ -351,7 +495,7 @@ impl Cpu {
                             self.max_depth = self.max_depth.max((self.wb - base) / 8);
                             let sp = caller_sp - frame;
                             if sp < STACK {
-                                panic::panic_any(Stop::Fail("стек эмулятора исчерпан".into()));
+                                panic::panic_any(Stop::Fail(tr!("emulator stack exhausted", "стек эмулятора исчерпан").into()));
                             }
                             self.set(1, sp);
                         }
@@ -380,7 +524,7 @@ impl Cpu {
     }
 
     fn bad(&self, w: u32) -> ! {
-        panic::panic_any(Stop::Fail(format!("неизвестная инструкция {w:06x} по адресу {:#x}", self.pc)))
+        panic::panic_any(Stop::Fail(tr!(format, "unknown instruction {w:06x} at {:#x}", "неизвестная инструкция {w:06x} по адресу {:#x}", self.pc)))
     }
 }
 
@@ -407,9 +551,9 @@ pub fn build(src: &[u8]) -> Result<Program, CompileError> {
 pub fn format_error(e: &CompileError) -> String {
     let d = e.detail();
     if d.is_empty() {
-        format!("{}:{}: ошибка: {}", e.line, e.col, e.msg)
+        tr!(format, "{}:{}: error: {}", "{}:{}: ошибка: {}", e.line, e.col, e.msg)
     } else {
-        format!("{}:{}: ошибка: {} [{}]", e.line, e.col, e.msg, d)
+        tr!(format, "{}:{}: error: {} [{}]", "{}:{}: ошибка: {} [{}]", e.line, e.col, e.msg, d)
     }
 }
 
@@ -479,6 +623,7 @@ pub fn run(p: &Program, o: RunOpts) -> RunResult {
         stack: vec![0; STACK_CAP],
         brk: HEAP,
         live: BTreeMap::new(),
+        holes: BTreeMap::new(),
         peak: 0,
         input: o.input,
         unget: None,
@@ -486,6 +631,8 @@ pub fn run(p: &Program, o: RunOpts) -> RunResult {
         args: o.args.into_bytes(),
         rng: 0,
         steps: 0,
+        socks: Vec::new(),
+        pins: [-1; 40],
     };
     let mut cpu = Cpu { m, phys: vec![0; 4096], wb: 0, pc: 0, max_depth: 0, sar: 0, stop: o.stop, max_steps: o.max_steps };
     let entry = p.out.entry;
@@ -497,7 +644,7 @@ pub fn run(p: &Program, o: RunOpts) -> RunResult {
                 Stop::Exit(c) => Ok(c),
                 Stop::Fail(m) => Err(m),
             },
-            Err(_) => Err("внутренняя ошибка эмулятора".into()),
+            Err(_) => Err(tr!("internal emulator error", "внутренняя ошибка эмулятора").into()),
         },
     };
     RunResult { status, leaks: cpu.m.live.len(), heap_peak: cpu.m.peak, depth: cpu.max_depth, steps: cpu.m.steps }

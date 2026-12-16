@@ -8,4 +8,4 @@ abcde ea
 011
 [abcde] [     pad] [x   ]
 10
-[error строка 26: индекс вне границ (10 при размере 5)]
+[error line 26: index out of bounds (10 with size 5)]

@@ -18,6 +18,14 @@ pub mod tmpfs;
 pub mod rcc_rt;
 pub mod rcc_drv;
 pub mod machdep;
+pub mod gpio;
+pub mod kern_kthread;
+pub mod net;
+pub mod sshd;
+pub mod kern_environment;
+pub mod kern_prot;
+pub mod kern_time;
+pub mod romfs;
 pub mod init_main;
 
 use core::cell::RefCell;

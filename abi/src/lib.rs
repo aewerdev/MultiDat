@@ -69,4 +69,14 @@ pub mod errno {
     pub const ENOTDIR: i32 = 20;
     pub const ENOEXEC: i32 = 8;
     pub const EPROCLIM: i32 = 67;
+    pub const EACCES: i32 = 13;
+    pub const EMFILE: i32 = 24;
+    pub const EPIPE: i32 = 32;
+    pub const EADDRINUSE: i32 = 48;
+    pub const ENETDOWN: i32 = 50;
+    pub const ENETUNREACH: i32 = 51;
+    pub const ENOBUFS: i32 = 55;
+    pub const ETIMEDOUT: i32 = 60;
+    pub const ECONNREFUSED: i32 = 61;
+    pub const EEXIST: i32 = 17;
 }

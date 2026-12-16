@@ -7,8 +7,9 @@ pub const CPU_HZ: u32 = 240_000_000;
 /// Квант планировщика: hz/10, как `sched_quantum` в 4BSD.
 pub const QUANTUM_DEFAULT: u32 = HZ / 10;
 
-/// Жёсткий предел процессов (`kern.maxproc`): proc0 (idle), init, sh + пользовательские.
-pub const MAXPROC: usize = 9;
+/// Жёсткий предел процессов (`kern.maxproc`): proc0 (idle), init, sh,
+/// потоки ядра (сеть, радио) + пользовательские.
+pub const MAXPROC: usize = 14;
 /// Пул стеков для пользовательских процессов.
 pub const NUSTACK: usize = 6;
 pub const USTACK_SIZE: usize = 6144;
@@ -29,6 +30,8 @@ pub const HEAP_PER_PROC: u32 = 24 * 1024;
 /// tmpfs: файлы в RAM (исходники для rcc).
 pub const TMPFS_SIZE: usize = 12 * 1024;
 pub const TMPFS_NFILES: usize = 16;
+/// Куча ядра (esp-alloc) в области dram2 (её освобождает загрузчик ESP-IDF).
+pub const KMEM_SIZE: usize = 84 * 1024;
 /// Стек процесса-компилятора rcc.
 pub const RCC_STACK_SIZE: usize = 12 * 1024;
 

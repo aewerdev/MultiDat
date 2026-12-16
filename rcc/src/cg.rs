@@ -9,6 +9,7 @@
 //!   зарезервированы ABI под сохранение окон;
 //! * пул литералов (L32R) — в начале слота, код — за ним.
 
+use mdat_lang::tr;
 use crate::abi::{err, fop, kind, math, spec, Rt, POOL, RT_COUNT};
 use crate::lex::{unescape, Lexer, Tok, K, P, T};
 use crate::xt::*;
@@ -504,7 +505,7 @@ impl<'a, 't> Ps<'a, 't> {
     fn emit(&mut self, w: u32) -> R<()> {
         let o = POOL + self.code;
         if o + 3 > self.tg.text_cap {
-            return self.fail("программа не помещается в слот (слишком много кода)");
+            return self.fail(tr!("program exceeds slot capacity (too much code)", "программа не помещается в слот (слишком много кода)"));
         }
         self.put(o, w as u8);
         self.put(o + 1, (w >> 8) as u8);
@@ -523,7 +524,7 @@ impl<'a, 't> Ps<'a, 't> {
     fn align4(&mut self) -> R<()> {
         while self.code % 4 != 0 {
             if POOL + self.code + 1 > self.tg.text_cap {
-                return self.fail("программа не помещается в слот");
+                return self.fail(tr!("program exceeds slot capacity", "программа не помещается в слот"));
             }
             let o = POOL + self.code;
             self.put(o, 0);
@@ -542,7 +543,7 @@ impl<'a, 't> Ps<'a, 't> {
             Some(i) => i,
             None => {
                 if n == MAXLIT {
-                    return self.fail("слишком много 32-битных констант (больше 256)");
+                    return self.fail(tr!("too many 32-bit constants (maximum 256)", "слишком много 32-битных констант (больше 256)"));
                 }
                 self.ws.lits[n] = v;
                 self.ws.nlit += 1;
@@ -560,7 +561,7 @@ impl<'a, 't> Ps<'a, 't> {
         let base = (self.pc() + 3) & !3;
         let d = (a as i32 - base as i32) >> 2;
         if !(-65536..0).contains(&d) {
-            return self.fail("константа вне досягаемости L32R");
+            return self.fail(tr!("constant out of L32R range", "константа вне досягаемости L32R"));
         }
         self.emit(l32r(r, d as u32 & 0xffff))
     }
@@ -583,7 +584,7 @@ impl<'a, 't> Ps<'a, 't> {
 
     fn push(&mut self) -> R<u32> {
         if self.depth == MAXDEPTH {
-            return self.fail("выражение слишком сложное: разбейте его временными переменными");
+            return self.fail(tr!("expression too complex. Split it into temporary variables", "выражение слишком сложное: разбейте его временными переменными"));
         }
         self.depth += 1;
         Ok(self.top())
@@ -689,7 +690,7 @@ impl<'a, 't> Ps<'a, 't> {
         self.fail_block(code, a, b)?;
         let d = self.code as i32 - (at as i32 + 4);
         if d > 127 {
-            return self.fail("внутренняя ошибка: длинный блок проверки");
+            return self.fail(tr!("internal error: check block too long", "внутренняя ошибка: длинный блок проверки"));
         }
         self.patch(at, bcc(cond, s, t, d));
         Ok(())
@@ -708,7 +709,7 @@ impl<'a, 't> Ps<'a, 't> {
 
     fn new_label(&mut self) -> R<u16> {
         if self.ws.nlab == MAXLAB {
-            return self.fail("слишком много переходов в программе");
+            return self.fail(tr!("too many jumps in program", "слишком много переходов в программе"));
         }
         let l = self.ws.nlab;
         self.ws.labels[l] = UNSET;
@@ -728,7 +729,7 @@ impl<'a, 't> Ps<'a, 't> {
             return self.emit(j(d));
         }
         if self.ws.njfix == MAXJFIX {
-            return self.fail("слишком много переходов в программе");
+            return self.fail(tr!("too many jumps in program", "слишком много переходов в программе"));
         }
         self.ws.jfix[self.ws.njfix] = (self.code as u16, l);
         self.ws.njfix += 1;
@@ -752,7 +753,7 @@ impl<'a, 't> Ps<'a, 't> {
     fn dalloc(&mut self, size: usize, align: usize) -> R<u32> {
         let off = self.dlen.next_multiple_of(align);
         if off + size > self.data.len() {
-            return self.fail("не хватает памяти данных слота (глобальные переменные и строки)");
+            return self.fail(tr!("slot data exhausted by globals and strings", "не хватает памяти данных слота (глобальные переменные и строки)"));
         }
         self.dlen = off + size;
         Ok(off as u32)
@@ -770,13 +771,13 @@ impl<'a, 't> Ps<'a, 't> {
                 let (b, adv) = if raw[i] == b'\\' {
                     match unescape(&raw[i..]) {
                         Some(x) => x,
-                        None => return self.fail_at(t, "неизвестная escape-последовательность"),
+                        None => return self.fail_at(t, tr!("unknown escape sequence", "неизвестная escape-последовательность")),
                     }
                 } else {
                     (raw[i], 1)
                 };
                 if start + n >= self.data.len() {
-                    return self.fail("не хватает памяти данных слота для строк");
+                    return self.fail(tr!("insufficient slot data for strings", "не хватает памяти данных слота для строк"));
                 }
                 self.data[start + n] = b;
                 n += 1;
@@ -819,7 +820,7 @@ impl<'a, 't> Ps<'a, 't> {
         let off = self.frame;
         self.frame += size.next_multiple_of(4);
         if self.frame > 32000 {
-            return self.fail("слишком много локальных переменных в функции (кадр > 32 КБ)");
+            return self.fail(tr!("too many local variables in function (frame exceeds 32 KiB)", "слишком много локальных переменных в функции (кадр > 32 КБ)"));
         }
         Ok(off)
     }
@@ -831,11 +832,11 @@ impl<'a, 't> Ps<'a, 't> {
         for i in scope_start..self.ws.nloc {
             let o = self.ws.loc[i];
             if &self.s[o.ns as usize..(o.ns + o.nl) as usize] == nm {
-                return self.fail_at(name, "переменная уже объявлена в этой области");
+                return self.fail_at(name, tr!("variable already declared in this scope", "переменная уже объявлена в этой области"));
             }
         }
         if self.ws.nloc == MAXLOC {
-            return self.fail_at(name, "слишком много локальных переменных");
+            return self.fail_at(name, tr!("too many local variables", "слишком много локальных переменных"));
         }
         let mut v = v;
         v.ns = name.start;
@@ -847,7 +848,7 @@ impl<'a, 't> Ps<'a, 't> {
 
     fn open_scope(&mut self) -> R<()> {
         if self.ws.nscope == MAXSCOPE {
-            return self.fail("слишком глубокая вложенность блоков");
+            return self.fail(tr!("block nesting too deep", "слишком глубокая вложенность блоков"));
         }
         self.ws.scopes[self.ws.nscope] = self.ws.nloc as u16;
         self.ws.nscope += 1;
@@ -890,7 +891,7 @@ impl<'a, 't> Ps<'a, 't> {
     fn rvalue(&mut self, v: V) -> R<V> {
         match v.k {
             Kd::R(_) => Ok(v),
-            Kd::Void => self.fail("здесь нужно значение, а выражение имеет тип void"),
+            Kd::Void => self.fail(tr!("expected a value, found a void expression", "здесь нужно значение, а выражение имеет тип void")),
             Kd::L(lv) => {
                 self.lv_load(lv)?;
                 Ok(V::r(v.ty, false))
@@ -935,7 +936,7 @@ impl<'a, 't> Ps<'a, 't> {
                     self.emit(l8ui(h, h, 0))?;
                 }
             }
-            Lv::Arr { .. } => return self.fail("массив нельзя использовать как значение — нужен индекс"),
+            Lv::Arr { .. } => return self.fail(tr!("array requires an index", "массив нельзя использовать как значение — нужен индекс")),
         }
         self.lastk = None;
         Ok(())
@@ -982,7 +983,7 @@ impl<'a, 't> Ps<'a, 't> {
                 self.pop();
                 Ok(lv != Lv::VecEl)
             }
-            Lv::Arr { .. } => self.fail("массив целиком нельзя передать или изменить"),
+            Lv::Arr { .. } => self.fail(tr!("cannot pass or modify an entire array", "массив целиком нельзя передать или изменить")),
         }
     }
 
@@ -1042,7 +1043,7 @@ impl<'a, 't> Ps<'a, 't> {
                     self.depth -= 3;
                 }
             }
-            Lv::Arr { .. } => return self.fail("массиву целиком нельзя присвоить значение"),
+            Lv::Arr { .. } => return self.fail(tr!("cannot assign to an entire array", "массиву целиком нельзя присвоить значение")),
         }
         self.lastk = None;
         Ok(if keep { V::r(ty, false) } else { V::VOID })
@@ -1073,7 +1074,7 @@ impl<'a, 't> Ps<'a, 't> {
                 self.call_rt(f, &[i, src], &[owned as i32], None)?;
                 self.depth -= 3;
             }
-            _ => return self.fail("сюда нельзя присвоить string/vector"),
+            _ => return self.fail(tr!("cannot assign a string or vector here", "сюда нельзя присвоить string/vector")),
         }
         Ok(())
     }
@@ -1148,8 +1149,8 @@ impl<'a, 't> Ps<'a, 't> {
                 self.emit(and(r, r, 8))
             }
             (Ty::Float, Ty::Bool) => self.call_rt(Rt::FRel, &[r], &[0, fop::TRUTH], Some(r)),
-            (Ty::Str, _) | (_, Ty::Str) => self.fail("нельзя неявно преобразовать string в число и обратно (to_string, stoi)"),
-            _ => self.fail("несовместимые типы"),
+            (Ty::Str, _) | (_, Ty::Str) => self.fail(tr!("cannot convert between strings and numbers implicitly. Use to_string or stoi", "нельзя неявно преобразовать string в число и обратно (to_string, stoi)")),
+            _ => self.fail(tr!("incompatible types", "несовместимые типы")),
         }
     }
 
@@ -1159,10 +1160,10 @@ impl<'a, 't> Ps<'a, 't> {
         }
         if v.ty.is_obj() || to.is_obj() {
             return self.fail(match (v.ty, to) {
-                (Ty::Str, t) if t.is_num() => "string не превращается в число неявно: используйте stoi()/stof()",
-                (f, Ty::Str) if f.is_num() => "число не превращается в string неявно: используйте to_string()",
-                (Ty::Vec(_), _) | (_, Ty::Vec(_)) => "несовместимые типы: vector здесь не подходит",
-                _ => "несовместимые типы",
+                (Ty::Str, t) if t.is_num() => tr!("cannot convert string to number implicitly. Use stoi() or stof()", "string не превращается в число неявно: используйте stoi()/stof()"),
+                (f, Ty::Str) if f.is_num() => tr!("cannot convert number to string implicitly. Use to_string()", "число не превращается в string неявно: используйте to_string()"),
+                (Ty::Vec(_), _) | (_, Ty::Vec(_)) => tr!("incompatible types: unexpected vector", "несовместимые типы: vector здесь не подходит"),
+                _ => tr!("incompatible types", "несовместимые типы"),
             });
         }
         let r = self.top();
@@ -1178,7 +1179,7 @@ impl<'a, 't> Ps<'a, 't> {
                 let r = self.top();
                 self.call_rt(Rt::FRel, &[r], &[0, fop::TRUTH], Some(r))
             }
-            _ => self.fail("условие должно быть числом (для string используйте .empty())"),
+            _ => self.fail(tr!("condition must be numeric. Use .empty() for strings", "условие должно быть числом (для string используйте .empty())")),
         }
     }
 
@@ -1206,17 +1207,17 @@ impl<'a, 't> Ps<'a, 't> {
                 main = Some(i);
             }
         }
-        let Some(mi) = main else { return self.fail_at(main_tok, "нет функции main()") };
+        let Some(mi) = main else { return self.fail_at(main_tok, tr!("missing main()", "нет функции main()")) };
         let mf = self.ws.fns[mi];
         if mf.addr == u32::MAX {
-            return self.fail_at(main_tok, "main() объявлена, но не определена");
+            return self.fail_at(main_tok, tr!("main() declared but not defined", "main() объявлена, но не определена"));
         }
         for k in 0..self.ws.ncfix {
             let (_, fi) = self.ws.cfix[k];
             let f = self.ws.fns[fi as usize];
             if f.addr == u32::MAX {
                 let t = Tok { t: T::Id, start: f.ns, len: f.nl, line: 0, col: 0, v: 0 };
-                return self.fail_at(t, "функция объявлена и вызвана, но не определена");
+                return self.fail_at(t, tr!("function declared and called but not defined", "функция объявлена и вызвана, но не определена"));
             }
         }
         self.align4()?;
@@ -1274,7 +1275,7 @@ impl<'a, 't> Ps<'a, 't> {
             let (at, l) = self.ws.jfix[k];
             let tgt = self.ws.labels[l as usize];
             if tgt == UNSET {
-                return self.fail("внутренняя ошибка: метка без места");
+                return self.fail(tr!("internal error: unresolved label", "внутренняя ошибка: метка без места"));
             }
             let d = tgt as i32 - (at as i32 + 4);
             self.patch(at as usize, j(d));
@@ -1289,7 +1290,7 @@ impl<'a, 't> Ps<'a, 't> {
         let text_len = POOL + self.code;
         let data_len = self.dlen.next_multiple_of(4);
         if text_len + data_len > self.tg.text_cap {
-            return self.fail("программа не помещается в слот (код + данные)");
+            return self.fail(tr!("program exceeds slot capacity (code + data)", "программа не помещается в слот (код + данные)"));
         }
         Ok(Output {
             text_len,
@@ -1344,29 +1345,29 @@ impl<'a, 't> Ps<'a, 't> {
             T::Kw(K::String) => Ty::Str,
             T::Kw(K::Vector) => {
                 self.adv()?;
-                self.expect_p(P::Lt, "после vector нужен <тип>")?;
+                self.expect_p(P::Lt, tr!("expected <type> after vector", "после vector нужен <тип>"))?;
                 let e = match self.tok.t {
                     T::Kw(K::Int | K::Unsigned | K::Long | K::Short) => El::Int,
                     T::Kw(K::Char) => El::Char,
                     T::Kw(K::Bool) => El::Bool,
                     T::Kw(K::Float | K::Double) => El::Float,
                     T::Kw(K::String) => El::Str,
-                    T::Kw(K::Vector) => return self.fail("vector<vector<…>> пока не поддерживается"),
-                    _ => return self.fail("vector<T>: T — int, char, bool, float, double или string"),
+                    T::Kw(K::Vector) => return self.fail(tr!("nested vectors are not supported", "vector<vector<…>> пока не поддерживается")),
+                    _ => return self.fail(tr!("vector<T> requires int, char, bool, float, double or string", "vector<T>: T — int, char, bool, float, double или string")),
                 };
                 self.adv()?;
                 while matches!(self.tok.t, T::Kw(K::Int | K::Long)) {
                     self.adv()?;
                 }
                 if self.is_p(P::Shr) {
-                    return self.fail("vector<vector<…>> пока не поддерживается");
+                    return self.fail(tr!("nested vectors are not supported", "vector<vector<…>> пока не поддерживается"));
                 }
-                self.expect_p(P::Gt, "vector<T: нужна закрывающая >")?;
+                self.expect_p(P::Gt, tr!("expected '>' after vector element type", "vector<T: нужна закрывающая >"))?;
                 return Ok((Ty::Vec(e), cst));
             }
-            T::Kw(K::Auto) => return self.fail("auto не поддерживается: укажите тип"),
-            T::Kw(K::Struct) => return self.fail("struct пока не поддерживается"),
-            _ => return self.fail("ожидался тип"),
+            T::Kw(K::Auto) => return self.fail(tr!("auto is unsupported. Specify a type", "auto не поддерживается: укажите тип")),
+            T::Kw(K::Struct) => return self.fail(tr!("struct is not supported", "struct пока не поддерживается")),
+            _ => return self.fail(tr!("expected a type", "ожидался тип")),
         };
         self.adv()?;
         Ok((t, cst))
@@ -1377,16 +1378,16 @@ impl<'a, 't> Ps<'a, 't> {
             while !self.is_p(P::Semi) && self.tok.t != T::Eof {
                 self.adv()?;
             }
-            return self.expect_p(P::Semi, "нужна ;");
+            return self.expect_p(P::Semi, tr!("expected ';'", "нужна ;"));
         }
         if self.is_p(P::Semi) {
             return self.adv();
         }
         if !self.is_type_start()? {
-            return self.fail("ожидалось объявление функции или глобальной переменной");
+            return self.fail(tr!("expected a function or global variable declaration", "ожидалось объявление функции или глобальной переменной"));
         }
         let (ty, cst) = self.parse_type()?;
-        let name = self.ident("ожидалось имя")?;
+        let name = self.ident(tr!("expected a name", "ожидалось имя"))?;
         if self.is_p(P::LParen) {
             return self.function(ty, name);
         }
@@ -1402,7 +1403,7 @@ impl<'a, 't> Ps<'a, 't> {
             self.adv()?;
             let (t2, v2) = self.const_term()?;
             if t1 != Ty::Int || t2 != Ty::Int {
-                return self.fail("в константном выражении с float допускается только литерал");
+                return self.fail(tr!("only float literals are allowed in constant expressions", "в константном выражении с float допускается только литерал"));
             }
             v1 = if op == T::P(P::Plus) { v1.wrapping_add(v2) } else { v1.wrapping_sub(v2) };
         }
@@ -1416,10 +1417,10 @@ impl<'a, 't> Ps<'a, 't> {
             self.adv()?;
             let (t2, v2) = self.const_atom()?;
             if t1 != Ty::Int || t2 != Ty::Int {
-                return self.fail("в константном выражении с float допускается только литерал");
+                return self.fail(tr!("only float literals are allowed in constant expressions", "в константном выражении с float допускается только литерал"));
             }
             if op != T::P(P::Star) && v2 == 0 {
-                return self.fail("деление на ноль в константе");
+                return self.fail(tr!("division by zero in constant expression", "деление на ноль в константе"));
             }
             v1 = match op {
                 T::P(P::Star) => v1.wrapping_mul(v2),
@@ -1445,7 +1446,7 @@ impl<'a, 't> Ps<'a, 't> {
             T::P(P::LParen) => {
                 self.adv()?;
                 let r = self.const_num()?;
-                self.expect_p(P::RParen, "нужна )")?;
+                self.expect_p(P::RParen, tr!("expected ')'", "нужна )"))?;
                 Ok(r)
             }
             T::Int => {
@@ -1478,10 +1479,10 @@ impl<'a, 't> Ps<'a, 't> {
                         self.adv()?;
                         Ok((Ty::Int, c))
                     }
-                    None => self.fail("нужна константа (литерал, #define или const int)"),
+                    None => self.fail(tr!("expected a literal, #define or const int", "нужна константа (литерал, #define или const int)")),
                 }
             }
-            _ => self.fail("нужна константа"),
+            _ => self.fail(tr!("expected a constant", "нужна константа")),
         }
     }
 
@@ -1502,6 +1503,7 @@ impl<'a, 't> Ps<'a, 't> {
             b"EXIT_SUCCESS" => Some((Ty::Int, 0)),
             b"EXIT_FAILURE" => Some((Ty::Int, 1)),
             b"npos" => Some((Ty::Int, -1)),
+            n if self.ws.lx.mtools => crate::abi::hw::CONSTS.iter().find(|(c, _)| c.as_bytes() == n).map(|&(_, v)| (Ty::Int, v)),
             _ => None,
         }
     }
@@ -1524,7 +1526,7 @@ impl<'a, 't> Ps<'a, 't> {
             (_, Ty::Bool) => (v != 0) as i32,
             (_, Ty::Char) => v & 0xff,
             (_, Ty::Int) => v,
-            _ => return self.fail_at(t0, "неподходящая константа"),
+            _ => return self.fail_at(t0, tr!("invalid constant", "неподходящая константа")),
         })
     }
 
@@ -1532,7 +1534,7 @@ impl<'a, 't> Ps<'a, 't> {
         let t0 = self.tok;
         let (ty, n) = self.const_num()?;
         if ty != Ty::Int || n <= 0 || n > 8192 {
-            return self.fail_at(t0, "размер массива — целая константа 1..8192");
+            return self.fail_at(t0, tr!("array size must be an integer constant from 1 to 8192", "размер массива — целая константа 1..8192"));
         }
         Ok(n as u32)
     }
@@ -1541,10 +1543,10 @@ impl<'a, 't> Ps<'a, 't> {
 
     fn add_glob(&mut self, name: Tok, v: Var) -> R<()> {
         if self.find_var(&name).is_some() || self.find_fn(&name).is_some() {
-            return self.fail_at(name, "имя уже занято");
+            return self.fail_at(name, tr!("name already in use", "имя уже занято"));
         }
         if self.ws.nglob == MAXGLOB {
-            return self.fail_at(name, "слишком много глобальных переменных");
+            return self.fail_at(name, tr!("too many global variables", "слишком много глобальных переменных"));
         }
         let mut v = v;
         v.ns = name.start;
@@ -1557,7 +1559,7 @@ impl<'a, 't> Ps<'a, 't> {
 
     fn add_ginit(&mut self, g: GInit) -> R<()> {
         if self.ws.nginit == MAXGINIT {
-            return self.fail("слишком много глобальных string/vector");
+            return self.fail(tr!("too many global strings or vectors", "слишком много глобальных string/vector"));
         }
         self.ws.ginit[self.ws.nginit] = g;
         self.ws.nginit += 1;
@@ -1566,17 +1568,17 @@ impl<'a, 't> Ps<'a, 't> {
 
     fn global_decl(&mut self, ty: Ty, cst: bool, first: Tok) -> R<()> {
         if ty == Ty::Void {
-            return self.fail_at(first, "переменная не может иметь тип void");
+            return self.fail_at(first, tr!("variable cannot have type void", "переменная не может иметь тип void"));
         }
         let mut name = first;
         loop {
             if self.eat_p(P::LBrack)? {
                 if ty.is_obj() {
-                    return self.fail("массивы string/vector не поддерживаются — используйте vector<string>");
+                    return self.fail(tr!("arrays of strings or vectors are unsupported. Use vector<string>", "массивы string/vector не поддерживаются — используйте vector<string>"));
                 }
                 let esz = if ty == Ty::Char { 1 } else { 4 };
                 let mut n = if self.is_p(P::RBrack) { 0 } else { self.array_size()? };
-                self.expect_p(P::RBrack, "нужна ]")?;
+                self.expect_p(P::RBrack, tr!("expected ']'", "нужна ]"))?;
                 // Размер можно вывести из инициализатора.
                 if self.eat_p(P::Assign)? {
                     if ty == Ty::Char && self.tok.t == T::Str {
@@ -1585,7 +1587,7 @@ impl<'a, 't> Ps<'a, 't> {
                             n = ll + 1;
                         }
                         if ll + 1 > n {
-                            return self.fail("строка длиннее массива");
+                            return self.fail(tr!("string is longer than the array", "строка длиннее массива"));
                         }
                         let off = self.dalloc(n as usize, 4)?;
                         let src = lo as usize;
@@ -1595,12 +1597,12 @@ impl<'a, 't> Ps<'a, 't> {
                         }
                         self.add_glob(name, Var { ty, off, arr: n, ..VAR0 })?;
                     } else {
-                        self.expect_p(P::LBrace, "инициализатор массива: { … }")?;
+                        self.expect_p(P::LBrace, tr!("expected { … } for array initializer", "инициализатор массива: { … }"))?;
                         let mut vals = [0i32; 64];
                         let mut cnt = 0usize;
                         while !self.is_p(P::RBrace) {
                             if cnt == 64 {
-                                return self.fail("глобальный инициализатор: не больше 64 значений");
+                                return self.fail(tr!("global initializer exceeds 64 values", "глобальный инициализатор: не больше 64 значений"));
                             }
                             vals[cnt] = self.const_of(ty)?;
                             cnt += 1;
@@ -1608,12 +1610,12 @@ impl<'a, 't> Ps<'a, 't> {
                                 break;
                             }
                         }
-                        self.expect_p(P::RBrace, "нужна }")?;
+                        self.expect_p(P::RBrace, tr!("expected '}'", "нужна }"))?;
                         if n == 0 {
                             n = cnt as u32;
                         }
                         if n == 0 || cnt as u32 > n {
-                            return self.fail("инициализаторов больше, чем элементов массива");
+                            return self.fail(tr!("more initializers than array elements", "инициализаторов больше, чем элементов массива"));
                         }
                         let off = self.dalloc((n * esz) as usize, 4)?;
                         for (k, &v) in vals[..cnt].iter().enumerate() {
@@ -1623,7 +1625,7 @@ impl<'a, 't> Ps<'a, 't> {
                     }
                 } else {
                     if n == 0 {
-                        return self.fail("нужен размер массива");
+                        return self.fail(tr!("array size required", "нужен размер массива"));
                     }
                     let off = self.dalloc((n * esz) as usize, 4)?;
                     self.add_glob(name, Var { ty, off, arr: n, ..VAR0 })?;
@@ -1635,7 +1637,7 @@ impl<'a, 't> Ps<'a, 't> {
                     Ty::Str => {
                         if self.eat_p(P::Assign)? {
                             if self.tok.t != T::Str {
-                                return self.fail("глобальную string можно инициализировать только литералом");
+                                return self.fail(tr!("global string requires a string literal initializer", "глобальную string можно инициализировать только литералом"));
                             }
                             let (lit, len) = self.str_lit()?;
                             self.add_ginit(GInit::SLit { off, lit, len })?;
@@ -1646,9 +1648,9 @@ impl<'a, 't> Ps<'a, 't> {
                     Ty::Vec(e) => {
                         if self.eat_p(P::Assign)? {
                             if e == El::Str {
-                                return self.fail("глобальный vector<string> инициализируйте в main()");
+                                return self.fail(tr!("initialize global vector<string> in main()", "глобальный vector<string> инициализируйте в main()"));
                             }
-                            self.expect_p(P::LBrace, "нужен { … }")?;
+                            self.expect_p(P::LBrace, tr!("expected { … }", "нужен { … }"))?;
                             let et = el_ty(e);
                             let arr = self.dlen.next_multiple_of(4) as u32;
                             let mut cnt = 0u32;
@@ -1666,7 +1668,7 @@ impl<'a, 't> Ps<'a, 't> {
                                     break;
                                 }
                             }
-                            self.expect_p(P::RBrace, "нужна }")?;
+                            self.expect_p(P::RBrace, tr!("expected '}'", "нужна }"))?;
                             self.add_ginit(GInit::VArr { off, kind: el_kind(e), arr, n: cnt })?;
                         } else {
                             self.add_ginit(GInit::VNew { off, kind: el_kind(e) })?;
@@ -1685,10 +1687,10 @@ impl<'a, 't> Ps<'a, 't> {
                 self.add_glob(name, Var { ty, off, cval, ..VAR0 })?;
             }
             if self.eat_p(P::Comma)? {
-                name = self.ident("ожидалось имя переменной")?;
+                name = self.ident(tr!("expected a variable name", "ожидалось имя переменной"))?;
                 continue;
             }
-            return self.expect_p(P::Semi, "нужна ; после объявления");
+            return self.expect_p(P::Semi, tr!("expected ';' after declaration", "нужна ; после объявления"));
         }
     }
 
@@ -1706,16 +1708,16 @@ impl<'a, 't> Ps<'a, 't> {
         }
         while !self.is_p(P::RParen) {
             if f.np as usize == MAXPARAM {
-                return self.fail("не больше 6 параметров");
+                return self.fail(tr!("at most 6 parameters allowed", "не больше 6 параметров"));
             }
             let (pt, _) = self.parse_type()?;
             if pt == Ty::Void {
-                return self.fail("параметр не может быть void");
+                return self.fail(tr!("parameter cannot have type void", "параметр не может быть void"));
             }
             let rf = self.eat_p(P::Amp)?;
             let pn = if self.tok.t == T::Id { self.ident("")? } else { Tok::EOF };
             if self.is_p(P::LBrack) {
-                return self.fail("массивы в параметрах не поддерживаются — используйте vector<T>&");
+                return self.fail(tr!("array parameters are unsupported. Use vector<T>&", "массивы в параметрах не поддерживаются — используйте vector<T>&"));
             }
             let i = f.np as usize;
             f.pt[i] = pt;
@@ -1726,30 +1728,30 @@ impl<'a, 't> Ps<'a, 't> {
                 break;
             }
         }
-        self.expect_p(P::RParen, "нужна ) после параметров")?;
+        self.expect_p(P::RParen, tr!("expected ')' after parameters", "нужна ) после параметров"))?;
 
         let is_main = self.text(&name) == b"main";
         if is_main && f.np != 0 {
-            return self.fail_at(name, "main() без параметров (аргументы: args())");
+            return self.fail_at(name, tr!("main() takes no parameters. Use args() for arguments", "main() без параметров (аргументы: args())"));
         }
         if is_main && !matches!(ret, Ty::Int | Ty::Void) {
-            return self.fail_at(name, "main() возвращает int");
+            return self.fail_at(name, tr!("main() must return int", "main() возвращает int"));
         }
 
         let idx = match self.find_fn(&name) {
             Some(i) => {
                 let o = self.ws.fns[i];
                 if o.ret != f.ret || o.np != f.np || o.pt != f.pt || o.pr != f.pr {
-                    return self.fail_at(name, "объявление не совпадает с прототипом");
+                    return self.fail_at(name, tr!("declaration does not match prototype", "объявление не совпадает с прототипом"));
                 }
                 i
             }
             None => {
                 if self.find_var(&name).is_some() {
-                    return self.fail_at(name, "имя уже занято переменной");
+                    return self.fail_at(name, tr!("name already used by a variable", "имя уже занято переменной"));
                 }
                 if self.ws.nfn == MAXFN {
-                    return self.fail_at(name, "слишком много функций");
+                    return self.fail_at(name, tr!("too many functions", "слишком много функций"));
                 }
                 self.ws.fns[self.ws.nfn] = f;
                 self.ws.nfn += 1;
@@ -1760,14 +1762,14 @@ impl<'a, 't> Ps<'a, 't> {
             return Ok(());
         }
         if !self.is_p(P::LBrace) {
-            return self.fail("нужно тело функции { … } или ;");
+            return self.fail(tr!("expected function body { … } or ';'", "нужно тело функции { … } или ;"));
         }
         if self.ws.fns[idx].addr != u32::MAX {
-            return self.fail_at(name, "функция уже определена");
+            return self.fail_at(name, tr!("function already defined", "функция уже определена"));
         }
         for (i, pn) in pnames.iter().enumerate().take(f.np as usize) {
             if pn.t != T::Id {
-                return self.fail_at(name, "у параметров определения функции должны быть имена");
+                return self.fail_at(name, tr!("function definition requires named parameters", "у параметров определения функции должны быть имена"));
             }
             let _ = i;
         }
@@ -1805,7 +1807,7 @@ impl<'a, 't> Ps<'a, 't> {
         self.adv()?; // {
         while !self.is_p(P::RBrace) {
             if self.tok.t == T::Eof {
-                return self.fail("не закрыто тело функции: нужна }");
+                return self.fail(tr!("unterminated function body. Expected '}'", "не закрыто тело функции: нужна }"));
             }
             self.stmt()?;
         }
@@ -1819,7 +1821,7 @@ impl<'a, 't> Ps<'a, 't> {
         self.close_scope(false)?;
         let fs = (self.frame + 32).next_multiple_of(8);
         if fs > 32760 {
-            return self.fail_at(name, "кадр функции больше 32 КБ");
+            return self.fail_at(name, tr!("function frame exceeds 32 KiB", "кадр функции больше 32 КБ"));
         }
         self.patch(entry_at, entry(1, fs));
         Ok(())
@@ -1836,7 +1838,7 @@ impl<'a, 't> Ps<'a, 't> {
                 self.open_scope()?;
                 while !self.is_p(P::RBrace) {
                     if self.tok.t == T::Eof {
-                        return self.fail("нужна }");
+                        return self.fail(tr!("expected '}'", "нужна }"));
                     }
                     self.stmt()?;
                 }
@@ -1852,24 +1854,24 @@ impl<'a, 't> Ps<'a, 't> {
             T::Kw(K::Case) | T::Kw(K::Default) => self.stmt_case(),
             T::Kw(K::Break) => {
                 self.adv()?;
-                let Some(i) = (0..self.ws.nloop).rev().next() else { return self.fail("break вне цикла или switch") };
+                let Some(i) = (0..self.ws.nloop).rev().next() else { return self.fail(tr!("break outside loop or switch", "break вне цикла или switch")) };
                 let lp = self.ws.loops[i];
                 self.free_locals(lp.nloc as usize)?;
                 self.jmp(lp.brk)?;
-                self.expect_p(P::Semi, "нужна ; после break")
+                self.expect_p(P::Semi, tr!("expected ';' after break", "нужна ; после break"))
             }
             T::Kw(K::Continue) => {
                 self.adv()?;
                 let Some(i) = (0..self.ws.nloop).rev().find(|&i| !self.ws.loops[i].sw) else {
-                    return self.fail("continue вне цикла");
+                    return self.fail(tr!("continue outside loop", "continue вне цикла"));
                 };
                 let lp = self.ws.loops[i];
                 self.free_locals(lp.nloc as usize)?;
                 self.jmp(lp.cont)?;
-                self.expect_p(P::Semi, "нужна ; после continue")
+                self.expect_p(P::Semi, tr!("expected ';' after continue", "нужна ; после continue"))
             }
             T::Kw(K::Return) => self.stmt_return(),
-            T::Kw(K::Else) => self.fail("else без if"),
+            T::Kw(K::Else) => self.fail(tr!("else without if", "else без if")),
             T::Id if self.is_id(b"cout") => self.stmt_cout(),
             T::Id if self.is_id(b"cin") => self.stmt_cin(),
             _ => {
@@ -1878,7 +1880,7 @@ impl<'a, 't> Ps<'a, 't> {
                 }
                 let v = self.expr()?;
                 self.discard(v)?;
-                self.expect_p(P::Semi, "нужна ; в конце оператора")
+                self.expect_p(P::Semi, tr!("expected ';' at end of statement", "нужна ; в конце оператора"))
             }
         }
     }
@@ -1901,9 +1903,9 @@ impl<'a, 't> Ps<'a, 't> {
 
     fn stmt_if(&mut self) -> R<()> {
         self.adv()?;
-        self.expect_p(P::LParen, "после if нужна (")?;
+        self.expect_p(P::LParen, tr!("expected '(' after if", "после if нужна ("))?;
         let r = self.cond()?;
-        self.expect_p(P::RParen, "нужна ) после условия")?;
+        self.expect_p(P::RParen, tr!("expected ')' after condition", "нужна ) после условия"))?;
         let l_else = self.new_label()?;
         self.jz(r, l_else)?;
         self.sub_stmt()?;
@@ -1922,7 +1924,7 @@ impl<'a, 't> Ps<'a, 't> {
 
     fn push_loop(&mut self, lp: Loop) -> R<()> {
         if self.ws.nloop == MAXLOOP {
-            return self.fail("слишком глубокая вложенность циклов");
+            return self.fail(tr!("loop nesting too deep", "слишком глубокая вложенность циклов"));
         }
         self.ws.loops[self.ws.nloop] = lp;
         self.ws.nloop += 1;
@@ -1931,12 +1933,12 @@ impl<'a, 't> Ps<'a, 't> {
 
     fn stmt_while(&mut self) -> R<()> {
         self.adv()?;
-        self.expect_p(P::LParen, "после while нужна (")?;
+        self.expect_p(P::LParen, tr!("expected '(' after while", "после while нужна ("))?;
         let l_top = self.new_label()?;
         let l_end = self.new_label()?;
         self.place(l_top);
         let r = self.cond()?;
-        self.expect_p(P::RParen, "нужна ) после условия")?;
+        self.expect_p(P::RParen, tr!("expected ')' after condition", "нужна ) после условия"))?;
         self.jz(r, l_end)?;
         let nloc = self.ws.nloc as u16;
         self.push_loop(Loop { brk: l_end, cont: l_top, nloc, ..LOOP0 })?;
@@ -1958,21 +1960,21 @@ impl<'a, 't> Ps<'a, 't> {
         self.sub_stmt()?;
         self.ws.nloop -= 1;
         if !self.is_kw(K::While) {
-            return self.fail("после тела do нужен while");
+            return self.fail(tr!("expected while after do body", "после тела do нужен while"));
         }
         self.adv()?;
         self.place(l_cont);
-        self.expect_p(P::LParen, "нужна (")?;
+        self.expect_p(P::LParen, tr!("expected '('", "нужна ("))?;
         let r = self.cond()?;
-        self.expect_p(P::RParen, "нужна )")?;
+        self.expect_p(P::RParen, tr!("expected ')'", "нужна )"))?;
         self.jnz(r, l_top)?;
         self.place(l_end);
-        self.expect_p(P::Semi, "нужна ; после do … while (…)")
+        self.expect_p(P::Semi, tr!("expected ';' after do … while (…)", "нужна ; после do … while (…)"))
     }
 
     fn stmt_for(&mut self) -> R<()> {
         self.adv()?;
-        self.expect_p(P::LParen, "после for нужна (")?;
+        self.expect_p(P::LParen, tr!("expected '(' after for", "после for нужна ("))?;
         self.open_scope()?;
         if !self.eat_p(P::Semi)? {
             if self.is_type_start()? {
@@ -1980,7 +1982,7 @@ impl<'a, 't> Ps<'a, 't> {
             } else {
                 let v = self.expr()?;
                 self.discard(v)?;
-                self.expect_p(P::Semi, "нужна ; в for")?;
+                self.expect_p(P::Semi, tr!("expected ';' in for", "нужна ; в for"))?;
             }
         }
         let l_top = self.new_label()?;
@@ -1993,7 +1995,7 @@ impl<'a, 't> Ps<'a, 't> {
             let r = self.cond()?;
             self.jz(r, l_end)?;
         }
-        self.expect_p(P::Semi, "нужна ; в for")?;
+        self.expect_p(P::Semi, tr!("expected ';' in for", "нужна ; в for"))?;
         self.jmp(l_body)?;
         self.place(l_step);
         if !self.is_p(P::RParen) {
@@ -2001,7 +2003,7 @@ impl<'a, 't> Ps<'a, 't> {
             let v = self.expr()?;
             self.discard(v)?;
         }
-        self.expect_p(P::RParen, "нужна ) в for")?;
+        self.expect_p(P::RParen, tr!("expected ')' in for", "нужна ) в for"))?;
         self.jmp(l_top)?;
         self.place(l_body);
         let nloc = self.ws.nloc as u16;
@@ -2015,13 +2017,13 @@ impl<'a, 't> Ps<'a, 't> {
 
     fn stmt_switch(&mut self) -> R<()> {
         self.adv()?;
-        self.expect_p(P::LParen, "после switch нужна (")?;
+        self.expect_p(P::LParen, tr!("expected '(' after switch", "после switch нужна ("))?;
         let v = self.expr()?;
         let v = self.rvalue(v)?;
         if !v.ty.is_intlike() {
-            return self.fail("switch работает с int/char");
+            return self.fail(tr!("switch requires int or char", "switch работает с int/char"));
         }
-        self.expect_p(P::RParen, "нужна )")?;
+        self.expect_p(P::RParen, tr!("expected ')'", "нужна )"))?;
         let slot = self.alloc_local(4)?;
         let r = self.top();
         self.st_frame(r, slot)?;
@@ -2032,13 +2034,13 @@ impl<'a, 't> Ps<'a, 't> {
         let case_base = self.ws.ncase as u16;
         let nloc = self.ws.nloc as u16;
         self.push_loop(Loop { brk: l_end, cont: UNSET, nloc, sw: true, case_base, def: UNSET })?;
-        self.expect_p(P::LBrace, "тело switch: { … }")?;
+        self.expect_p(P::LBrace, tr!("expected switch body { … }", "тело switch: { … }"))?;
         self.open_scope()?;
         let saved_sw = self.sw_scope;
         self.sw_scope = self.ws.nscope;
         while !self.is_p(P::RBrace) {
             if self.tok.t == T::Eof {
-                return self.fail("нужна }");
+                return self.fail(tr!("expected '}'", "нужна }"));
             }
             self.stmt()?;
         }
@@ -2068,45 +2070,45 @@ impl<'a, 't> Ps<'a, 't> {
 
     fn stmt_case(&mut self) -> R<()> {
         let Some(si) = (0..self.ws.nloop).rev().find(|&i| self.ws.loops[i].sw) else {
-            return self.fail("case/default вне switch");
+            return self.fail(tr!("case or default outside switch", "case/default вне switch"));
         };
         let is_default = self.is_kw(K::Default);
         self.adv()?;
         let lab = self.new_label()?;
         if is_default {
             if self.ws.loops[si].def != UNSET {
-                return self.fail("второй default в switch");
+                return self.fail(tr!("duplicate default in switch", "второй default в switch"));
             }
             self.ws.loops[si].def = lab;
         } else {
             let t0 = self.tok;
             let (ty, val) = self.const_num()?;
             if ty != Ty::Int {
-                return self.fail_at(t0, "case: целая константа");
+                return self.fail_at(t0, tr!("case requires an integer constant", "case: целая константа"));
             }
             let base = self.ws.loops[si].case_base as usize;
             if self.ws.cases[base..self.ws.ncase].iter().any(|c| c.0 == val) {
-                return self.fail_at(t0, "повторяющееся значение case");
+                return self.fail_at(t0, tr!("duplicate case value", "повторяющееся значение case"));
             }
             if self.ws.ncase == MAXCASE {
-                return self.fail("слишком много case");
+                return self.fail(tr!("too many case labels", "слишком много case"));
             }
             self.ws.cases[self.ws.ncase] = (val, lab);
             self.ws.ncase += 1;
         }
         self.place(lab);
-        self.expect_p(P::Colon, "после case нужно :")
+        self.expect_p(P::Colon, tr!("expected ':' after case", "после case нужно :"))
     }
 
     fn stmt_return(&mut self) -> R<()> {
         self.adv()?;
         if self.fn_ret == Ty::Void {
             if !self.is_p(P::Semi) {
-                return self.fail("функция void не возвращает значение");
+                return self.fail(tr!("void function cannot return a value", "функция void не возвращает значение"));
             }
         } else {
             if self.is_p(P::Semi) {
-                return self.fail("нужно возвращаемое значение");
+                return self.fail(tr!("return value required", "нужно возвращаемое значение"));
             }
             // return x; где x — своя локальная string/vector: «перемещаем», без копии.
             let mut moved = false;
@@ -2128,7 +2130,7 @@ impl<'a, 't> Ps<'a, 't> {
                 let v = self.rvalue(v)?;
                 if self.fn_ret.is_obj() {
                     if v.ty != self.fn_ret {
-                        return self.fail("тип возвращаемого значения не совпадает");
+                        return self.fail(tr!("return type mismatch", "тип возвращаемого значения не совпадает"));
                     }
                     self.own(v)?;
                 } else {
@@ -2139,20 +2141,20 @@ impl<'a, 't> Ps<'a, 't> {
         self.free_locals(0)?;
         self.emit(RETW)?;
         self.depth = 0;
-        self.expect_p(P::Semi, "нужна ; после return")
+        self.expect_p(P::Semi, tr!("expected ';' after return", "нужна ; после return"))
     }
 
     fn local_decl(&mut self) -> R<()> {
         let (ty, cst) = self.parse_type()?;
         if ty == Ty::Void {
-            return self.fail("переменная не может иметь тип void");
+            return self.fail(tr!("variable cannot have type void", "переменная не может иметь тип void"));
         }
         if ty.is_obj() && self.ws.nscope == self.sw_scope {
-            return self.fail("string/vector внутри case объявляйте в блоке { … }");
+            return self.fail(tr!("declare strings and vectors inside a { … } block in a case", "string/vector внутри case объявляйте в блоке { … }"));
         }
         loop {
             self.depth = 0;
-            let name = self.ident("ожидалось имя переменной")?;
+            let name = self.ident(tr!("expected a variable name", "ожидалось имя переменной"))?;
             if self.eat_p(P::LBrack)? {
                 self.local_array(ty, name)?;
             } else {
@@ -2190,7 +2192,7 @@ impl<'a, 't> Ps<'a, 't> {
             if self.eat_p(P::Comma)? {
                 continue;
             }
-            return self.expect_p(P::Semi, "нужна ; после объявления");
+            return self.expect_p(P::Semi, tr!("expected ';' after declaration", "нужна ; после объявления"));
         }
     }
 
@@ -2210,7 +2212,7 @@ impl<'a, 't> Ps<'a, 't> {
                     let x = self.rvalue(x)?;
                     if e == El::Str {
                         if x.ty != Ty::Str {
-                            return self.fail("значение должно быть string");
+                            return self.fail(tr!("value must be a string", "значение должно быть string"));
                         }
                         owned = x.k == Kd::R(true);
                     } else {
@@ -2219,7 +2221,7 @@ impl<'a, 't> Ps<'a, 't> {
                 } else {
                     self.push_int(0, Ty::Int)?;
                 }
-                self.expect_p(P::RParen, "нужна )")?;
+                self.expect_p(P::RParen, tr!("expected ')'", "нужна )"))?;
                 let h = self.reg(self.depth - 3);
                 let n = self.reg(self.depth - 2);
                 let x = self.reg(self.depth - 1);
@@ -2240,7 +2242,7 @@ impl<'a, 't> Ps<'a, 't> {
                         let mut owned = false;
                         if e == El::Str {
                             if x.ty != Ty::Str {
-                                return self.fail("элемент должен быть string");
+                                return self.fail(tr!("element must be a string", "элемент должен быть string"));
                             }
                             owned = x.k == Kd::R(true);
                         } else {
@@ -2254,12 +2256,12 @@ impl<'a, 't> Ps<'a, 't> {
                             break;
                         }
                     }
-                    self.expect_p(P::RBrace, "нужна }")?;
+                    self.expect_p(P::RBrace, tr!("expected '}'", "нужна }"))?;
                 } else {
                     let v = self.assign()?;
                     let v = self.rvalue(v)?;
                     if v.ty != ty {
-                        return self.fail("тип инициализатора не совпадает");
+                        return self.fail(tr!("initializer type mismatch", "тип инициализатора не совпадает"));
                     }
                     self.own(v)?;
                 }
@@ -2280,7 +2282,7 @@ impl<'a, 't> Ps<'a, 't> {
                 self.pop();
             } else {
                 if v.ty != Ty::Str {
-                    return self.fail("string инициализируется строкой (числа — через to_string)");
+                    return self.fail(tr!("string requires a string initializer. Use to_string for numbers", "string инициализируется строкой (числа — через to_string)"));
                 }
                 self.own(v)?;
             }
@@ -2296,11 +2298,11 @@ impl<'a, 't> Ps<'a, 't> {
 
     fn local_array(&mut self, ty: Ty, name: Tok) -> R<()> {
         if ty.is_obj() {
-            return self.fail("массивы string/vector не поддерживаются — используйте vector<string>");
+            return self.fail(tr!("arrays of strings or vectors are unsupported. Use vector<string>", "массивы string/vector не поддерживаются — используйте vector<string>"));
         }
         let esz: u32 = if ty == Ty::Char { 1 } else { 4 };
         let mut n = if self.is_p(P::RBrack) { 0 } else { self.array_size()? };
-        self.expect_p(P::RBrack, "нужна ]")?;
+        self.expect_p(P::RBrack, tr!("expected ']'", "нужна ]"))?;
         let has_init = self.eat_p(P::Assign)?;
         if has_init && n == 0 {
             // Размер из инициализатора: заглядываем без генерации кода.
@@ -2327,7 +2329,7 @@ impl<'a, 't> Ps<'a, 't> {
                         T::P(P::RBrace) if lvl == 1 => break,
                         T::P(P::RBrace) | T::P(P::RParen) | T::P(P::RBrack) => lvl -= 1,
                         T::P(P::Comma) if lvl == 1 => cnt += 1,
-                        T::Eof => return self.fail("нужна }"),
+                        T::Eof => return self.fail(tr!("expected '}'", "нужна }")),
                         _ => any = true,
                     }
                     self.adv()?;
@@ -2338,7 +2340,7 @@ impl<'a, 't> Ps<'a, 't> {
             }
         }
         if n == 0 {
-            return self.fail("нужен размер массива");
+            return self.fail(tr!("array size required", "нужен размер массива"));
         }
         let size = n * esz;
         let off = self.alloc_local(size)?;
@@ -2351,7 +2353,7 @@ impl<'a, 't> Ps<'a, 't> {
             if ty == Ty::Char && self.tok.t == T::Str {
                 let (lo, ll) = self.str_lit()?;
                 if ll + 1 > n {
-                    return self.fail("строка длиннее массива");
+                    return self.fail(tr!("string is longer than the array", "строка длиннее массива"));
                 }
                 for k in 0..ll {
                     let b = self.data[(lo + k) as usize];
@@ -2365,11 +2367,11 @@ impl<'a, 't> Ps<'a, 't> {
                 // Литерал больше не нужен в данных.
                 self.dlen = lo as usize;
             } else {
-                self.expect_p(P::LBrace, "инициализатор массива: { … }")?;
+                self.expect_p(P::LBrace, tr!("expected { … } for array initializer", "инициализатор массива: { … }"))?;
                 let mut k = 0u32;
                 while !self.is_p(P::RBrace) {
                     if k == n {
-                        return self.fail("инициализаторов больше, чем элементов массива");
+                        return self.fail(tr!("more initializers than array elements", "инициализаторов больше, чем элементов массива"));
                     }
                     let v = self.assign()?;
                     let v = self.rvalue(v)?;
@@ -2389,7 +2391,7 @@ impl<'a, 't> Ps<'a, 't> {
                         break;
                     }
                 }
-                self.expect_p(P::RBrace, "нужна }")?;
+                self.expect_p(P::RBrace, tr!("expected '}'", "нужна }"))?;
             }
         }
         self.add_local(name, Var { ty, off, arr: n, ..VAR0 })
@@ -2417,7 +2419,7 @@ impl<'a, 't> Ps<'a, 't> {
             Ty::Char => (b'c', 0xff),
             Ty::Float => (b'g', 0xff),
             Ty::Str => (b's', 0xff),
-            _ => return self.fail("vector нельзя напечатать целиком — выведите элементы в цикле"),
+            _ => return self.fail(tr!("print vector elements in a loop", "vector нельзя напечатать целиком — выведите элементы в цикле")),
         };
         let owned = if v.k == Kd::R(true) { spec::OWNED } else { 0 };
         self.rt_top(Rt::PrintVal, 1, &[spec::make(conv, owned, 0, prec)], false)
@@ -2440,7 +2442,7 @@ impl<'a, 't> Ps<'a, 't> {
                 self.print_value(v)?;
             }
         }
-        self.expect_p(P::Semi, "нужна ; после cout << …")
+        self.expect_p(P::Semi, tr!("expected ';' after cout << …", "нужна ; после cout << …"))
     }
 
     fn stmt_cin(&mut self) -> R<()> {
@@ -2449,13 +2451,13 @@ impl<'a, 't> Ps<'a, 't> {
             self.depth = 0;
             let p0 = self.primary()?;
             let v = self.postfix(p0)?;
-            let Kd::L(lv) = v.k else { return self.fail("cin >> переменная") };
+            let Kd::L(lv) = v.k else { return self.fail(tr!("expected cin >> variable", "cin >> переменная")) };
             let kd = match v.ty {
                 Ty::Int | Ty::Bool => kind::INT,
                 Ty::Char => kind::CHAR,
                 Ty::Float => kind::FLOAT,
                 Ty::Str => kind::STR,
-                _ => return self.fail("cin читает int, char, float, string"),
+                _ => return self.fail(tr!("cin accepts int, char, float or string", "cin читает int, char, float, string")),
             };
             let r = self.push()?;
             self.call_rt(Rt::ReadTok, &[], &[kd], Some(r))?;
@@ -2468,13 +2470,13 @@ impl<'a, 't> Ps<'a, 't> {
                 self.store_scalar(lv, v.ty, false)?;
             }
         }
-        self.expect_p(P::Semi, "нужна ; после cin >> …")
+        self.expect_p(P::Semi, tr!("expected ';' after cin >> …", "нужна ; после cin >> …"))
     }
 
     /// printf(…) — «(» уже съедена.
     fn printf(&mut self) -> R<V> {
         if self.tok.t != T::Str {
-            return self.fail("printf: формат должен быть строковым литералом");
+            return self.fail(tr!("printf: format must be a string literal", "printf: формат должен быть строковым литералом"));
         }
         let (fo, fl) = self.str_lit()?;
         let (fo, fl) = (fo as usize, fl as usize);
@@ -2522,13 +2524,13 @@ impl<'a, 't> Ps<'a, 't> {
                 i += 1;
             }
             if i >= end {
-                return self.fail("printf: незаконченный %");
+                return self.fail(tr!("printf: incomplete % conversion", "printf: незаконченный %"));
             }
             let conv = self.data[i];
             i += 1;
             seg = i;
             if !self.eat_p(P::Comma)? {
-                return self.fail("printf: аргументов меньше, чем % в формате");
+                return self.fail(tr!("printf: too few arguments for format", "printf: аргументов меньше, чем % в формате"));
             }
             self.depth = 0;
             let v = self.assign()?;
@@ -2536,7 +2538,7 @@ impl<'a, 't> Ps<'a, 't> {
             let conv = match conv {
                 b'd' | b'i' | b'u' | b'x' | b'X' | b'c' => {
                     if !v.ty.is_intlike() {
-                        return self.fail("printf: %d/%x/%c ждут целое (для float — %f)");
+                        return self.fail(tr!("printf: %d/%x/%c require an integer. Use %f for floats", "printf: %d/%x/%c ждут целое (для float — %f)"));
                     }
                     if conv == b'i' { b'd' } else { conv }
                 }
@@ -2544,26 +2546,26 @@ impl<'a, 't> Ps<'a, 't> {
                     if v.ty.is_intlike() {
                         self.conv_top(v, Ty::Float)?;
                     } else if v.ty != Ty::Float {
-                        return self.fail("printf: %f ждёт число");
+                        return self.fail(tr!("printf: %f requires a number", "printf: %f ждёт число"));
                     }
                     conv.to_ascii_lowercase()
                 }
                 b's' => {
                     if v.ty != Ty::Str {
-                        return self.fail("printf: %s ждёт string");
+                        return self.fail(tr!("printf: %s requires a string", "printf: %s ждёт string"));
                     }
                     b's'
                 }
-                _ => return self.fail("printf: неизвестное преобразование (есть %d %i %u %x %c %f %e %g %s %%)"),
+                _ => return self.fail(tr!("printf: unknown conversion (use %d %i %u %x %c %f %e %g %s %%)", "printf: неизвестное преобразование (есть %d %i %u %x %c %f %e %g %s %%)")),
             };
             let owned = if v.k == Kd::R(true) { spec::OWNED } else { 0 };
             self.rt_top(Rt::PrintVal, 1, &[spec::make(conv, flags | owned, width, prec)], false)?;
         }
         self.print_lit(seg as u32, (end - seg) as u32)?;
         if self.is_p(P::Comma) {
-            return self.fail("printf: аргументов больше, чем % в формате");
+            return self.fail(tr!("printf: too many arguments for format", "printf: аргументов больше, чем % в формате"));
         }
-        self.expect_p(P::RParen, "нужна )")?;
+        self.expect_p(P::RParen, tr!("expected ')'", "нужна )"))?;
         self.dlen = self.dlen.max(end);
         Ok(V::VOID)
     }
@@ -2580,9 +2582,9 @@ impl<'a, 't> Ps<'a, 't> {
             T::P(p @ (P::Assign | P::PlusEq | P::MinusEq | P::StarEq | P::SlashEq | P::PercentEq | P::AmpEq | P::PipeEq | P::CaretEq | P::ShlEq | P::ShrEq)) => p,
             _ => return Ok(lhs),
         };
-        let Kd::L(lv) = lhs.k else { return self.fail("слева от = должна быть переменная или элемент") };
+        let Kd::L(lv) = lhs.k else { return self.fail(tr!("left side of assignment must be a variable or element", "слева от = должна быть переменная или элемент")) };
         if let Lv::Arr { .. } = lv {
-            return self.fail("массиву целиком нельзя присвоить значение");
+            return self.fail(tr!("cannot assign to an entire array", "массиву целиком нельзя присвоить значение"));
         }
         let optok = self.tok;
         self.adv()?;
@@ -2602,7 +2604,7 @@ impl<'a, 't> Ps<'a, 't> {
                         return Ok(V::VOID);
                     }
                     if r.ty != lhs.ty {
-                        return self.fail_at(optok, "типы слева и справа от = не совпадают");
+                        return self.fail_at(optok, tr!("assignment type mismatch", "типы слева и справа от = не совпадают"));
                     }
                     self.store_obj(lv, lhs.ty, r.k == Kd::R(true))?;
                     Ok(V::VOID)
@@ -2617,12 +2619,12 @@ impl<'a, 't> Ps<'a, 't> {
                     match r.ty {
                         Ty::Str => self.call_rt(Rt::SAppend, &[h, x], &[(r.k == Kd::R(true)) as i32], None)?,
                         Ty::Char => self.call_rt(Rt::SPush, &[h, x], &[], None)?,
-                        _ => return self.fail("к string можно прибавить string или char (числа — через to_string)"),
+                        _ => return self.fail(tr!("append a string or char to a string. Use to_string for numbers", "к string можно прибавить string или char (числа — через to_string)")),
                     }
                     self.depth -= 2;
                     Ok(V::VOID)
                 }
-                _ => self.fail_at(optok, "эта операция не определена для string/vector"),
+                _ => self.fail_at(optok, tr!("operation undefined for string or vector", "эта операция не определена для string/vector")),
             }
         } else if op == P::Assign {
             let r = self.assign()?;
@@ -2672,13 +2674,13 @@ impl<'a, 't> Ps<'a, 't> {
         self.pop();
         self.jmp(l_end)?;
         self.place(l_else);
-        self.expect_p(P::Colon, "в ?: нужно :")?;
+        self.expect_p(P::Colon, tr!("expected ':' in conditional expression", "в ?: нужно :"))?;
         let b = self.ternary()?;
         let b = self.rvalue(b)?;
         let b = self.own(b)?;
         if a.ty != b.ty {
             if a.ty.is_obj() || b.ty.is_obj() || a.ty == Ty::Float || b.ty == Ty::Float {
-                return self.fail("ветви ?: должны иметь один тип");
+                return self.fail(tr!("both branches of ?: must have the same type", "ветви ?: должны иметь один тип"));
             }
             self.conv_top(b, a.ty)?;
         }
@@ -2762,7 +2764,7 @@ impl<'a, 't> Ps<'a, 't> {
         if l.ty == Ty::Str || r.ty == Ty::Str {
             let fl = (l.k == Kd::R(true)) as i32 | (((r.k == Kd::R(true)) as i32) << 1);
             if l.ty != Ty::Str {
-                return self.fail_at(optok, "слева должна быть string (char + string не поддерживается)");
+                return self.fail_at(optok, tr!("left operand must be a string (char + string is unsupported)", "слева должна быть string (char + string не поддерживается)"));
             }
             if op == P::Plus {
                 return match r.ty {
@@ -2774,7 +2776,7 @@ impl<'a, 't> Ps<'a, 't> {
                         self.rt_top(Rt::SCatChar, 2, &[fl & 1], true)?;
                         Ok(V::r(Ty::Str, true))
                     }
-                    _ => self.fail_at(optok, "string + число не определено: используйте to_string()"),
+                    _ => self.fail_at(optok, tr!("cannot add a number to a string. Use to_string()", "string + число не определено: используйте to_string()")),
                 };
             }
             if is_cmp && r.ty == Ty::Str {
@@ -2784,10 +2786,10 @@ impl<'a, 't> Ps<'a, 't> {
                 self.cmp_regs(op, x, 9)?;
                 return Ok(V::r(Ty::Bool, false));
             }
-            return self.fail_at(optok, "операция не определена для string");
+            return self.fail_at(optok, tr!("operation undefined for string", "операция не определена для string"));
         }
         if !l.ty.is_num() || !r.ty.is_num() {
-            return self.fail_at(optok, "операция не определена для этих типов");
+            return self.fail_at(optok, tr!("operation undefined for these types", "операция не определена для этих типов"));
         }
         let float = l.ty == Ty::Float || r.ty == Ty::Float;
         if float {
@@ -2809,7 +2811,7 @@ impl<'a, 't> Ps<'a, 't> {
                 _ => None,
             };
             if f.is_none() && c.is_none() {
-                return self.fail_at(optok, "битовые операции и сдвиги — только для целых");
+                return self.fail_at(optok, tr!("bitwise operations and shifts require integers", "битовые операции и сдвиги — только для целых"));
             }
             self.conv_reg(rr, r.ty, Ty::Float)?;
             self.conv_reg(lr, l.ty, Ty::Float)?;
@@ -2890,7 +2892,7 @@ impl<'a, 't> Ps<'a, 't> {
                         self.emit(neg(r, r))?;
                         Ok(V::r(Ty::Int, false))
                     }
-                    _ => self.fail_at(t, "унарный минус — только для чисел"),
+                    _ => self.fail_at(t, tr!("unary minus requires a number", "унарный минус — только для чисел")),
                 }
             }
             T::P(P::Plus) => {
@@ -2916,7 +2918,7 @@ impl<'a, 't> Ps<'a, 't> {
                 let v = self.unary()?;
                 let v = self.rvalue(v)?;
                 if !v.ty.is_intlike() {
-                    return self.fail_at(t, "~ — только для целых");
+                    return self.fail_at(t, tr!("~ requires an integer", "~ — только для целых"));
                 }
                 let r = self.top();
                 self.emit(movi(8, -1))?;
@@ -2934,7 +2936,7 @@ impl<'a, 't> Ps<'a, 't> {
                 if matches!(pk.t, T::Kw(K::Int | K::Char | K::Bool | K::Float | K::Double | K::Unsigned | K::Long | K::Short)) {
                     self.adv()?;
                     let (to, _) = self.parse_type()?;
-                    self.expect_p(P::RParen, "нужна ) после типа")?;
+                    self.expect_p(P::RParen, tr!("expected ')' after type", "нужна ) после типа"))?;
                     let v = self.unary()?;
                     let v = self.rvalue(v)?;
                     return self.conv_top(v, to);
@@ -2942,7 +2944,7 @@ impl<'a, 't> Ps<'a, 't> {
                 let p = self.primary()?;
                 self.postfix(p)
             }
-            T::Kw(K::Sizeof) => self.fail("sizeof не поддерживается (используйте .size())"),
+            T::Kw(K::Sizeof) => self.fail(tr!("sizeof is unsupported. Use .size()", "sizeof не поддерживается (используйте .size())")),
             _ => {
                 let p = self.primary()?;
                 self.postfix(p)
@@ -2951,9 +2953,9 @@ impl<'a, 't> Ps<'a, 't> {
     }
 
     fn incdec(&mut self, v: V, pre: bool, delta: i32) -> R<V> {
-        let Kd::L(lv) = v.k else { return self.fail("++/-- применимы только к переменной или элементу") };
+        let Kd::L(lv) = v.k else { return self.fail(tr!("++/-- requires a variable or element", "++/-- применимы только к переменной или элементу")) };
         if !matches!(v.ty, Ty::Int | Ty::Char | Ty::Float) {
-            return self.fail("++/-- — только для int, char, float");
+            return self.fail(tr!("++/-- requires int, char or float", "++/-- — только для int, char, float"));
         }
         let byte = self.lv_addr(lv)?;
         let p = self.top();
@@ -3013,9 +3015,9 @@ impl<'a, 't> Ps<'a, 't> {
                 let i = self.expr()?;
                 let i = self.rvalue(i)?;
                 if !i.ty.is_intlike() {
-                    return self.fail_at(t0, "индекс должен быть целым");
+                    return self.fail_at(t0, tr!("index must be an integer", "индекс должен быть целым"));
                 }
-                self.expect_p(P::RBrack, "нужна ]")?;
+                self.expect_p(P::RBrack, tr!("expected ']'", "нужна ]"))?;
                 let ir = self.top();
                 self.li(8, n as i32)?;
                 self.guard_bcc(BLTU, ir, 8, err::INDEX, Some(ir), Some(8))?;
@@ -3047,9 +3049,9 @@ impl<'a, 't> Ps<'a, 't> {
                 let i = self.expr()?;
                 let i = self.rvalue(i)?;
                 if !i.ty.is_intlike() {
-                    return self.fail_at(t0, "индекс должен быть целым");
+                    return self.fail_at(t0, tr!("index must be an integer", "индекс должен быть целым"));
                 }
-                self.expect_p(P::RBrack, "нужна ]")?;
+                self.expect_p(P::RBrack, tr!("expected ']'", "нужна ]"))?;
                 let (lv, ety) = match v.ty {
                     Ty::Str => (Lv::StrCh, Ty::Char),
                     Ty::Vec(e) => (vec_lv(e), el_ty(e)),
@@ -3064,7 +3066,7 @@ impl<'a, 't> Ps<'a, 't> {
                 self.free_below(v.ty)?;
                 Ok(r)
             }
-            _ => self.fail_at(t0, "индексировать можно массив, string или vector"),
+            _ => self.fail_at(t0, tr!("only arrays, strings and vectors can be indexed", "индексировать можно массив, string или vector")),
         }
     }
 
@@ -3080,14 +3082,14 @@ impl<'a, 't> Ps<'a, 't> {
     }
 
     fn args_to_end(&mut self) -> R<()> {
-        self.expect_p(P::RParen, "нужна ) после аргументов")
+        self.expect_p(P::RParen, tr!("expected ')' after arguments", "нужна ) после аргументов"))
     }
 
     fn arg_num(&mut self, to: Ty) -> R<()> {
         let v = self.assign()?;
         let v = self.rvalue(v)?;
         if !v.ty.is_num() {
-            return self.fail("ожидалось число");
+            return self.fail(tr!("expected a number", "ожидалось число"));
         }
         self.conv_top(v, to)?;
         Ok(())
@@ -3095,12 +3097,12 @@ impl<'a, 't> Ps<'a, 't> {
 
     fn method(&mut self, recv: V) -> R<V> {
         self.adv()?; // .
-        let mt = self.ident("после . нужно имя метода")?;
+        let mt = self.ident(tr!("expected a method name after '.'", "после . нужно имя метода"))?;
         let m = self.text(&mt);
         if !recv.ty.is_obj() {
-            return self.fail_at(mt, "методы есть только у string и vector");
+            return self.fail_at(mt, tr!("only strings and vectors have methods", "методы есть только у string и vector"));
         }
-        self.expect_p(P::LParen, "нужна ( после имени метода")?;
+        self.expect_p(P::LParen, tr!("expected '(' after method name", "нужна ( после имени метода"))?;
         let owned = recv.k == Kd::R(true);
         self.rvalue(recv)?;
         if owned {
@@ -3144,7 +3146,7 @@ impl<'a, 't> Ps<'a, 't> {
                     match x.ty {
                         Ty::Str => self.rt_top(Rt::SAppend, 2, &[(x.k == Kd::R(true)) as i32], false)?,
                         Ty::Char => self.rt_top(Rt::SPush, 2, &[], false)?,
-                        _ => return self.fail("append: string или char"),
+                        _ => return self.fail(tr!("append requires string or char", "append: string или char")),
                     }
                     V::VOID
                 }
@@ -3171,17 +3173,17 @@ impl<'a, 't> Ps<'a, 't> {
                     match x.ty {
                         Ty::Str => self.rt_top(Rt::SFind, 3, &[(x.k == Kd::R(true)) as i32], true)?,
                         Ty::Char => self.rt_top(Rt::SFindChar, 3, &[], true)?,
-                        _ => return self.fail("find: string или char"),
+                        _ => return self.fail(tr!("find requires string or char", "find: string или char")),
                     }
                     V::r(Ty::Int, false)
                 }
                 b"insert" => {
                     self.arg_num(Ty::Int)?;
-                    self.expect_p(P::Comma, "insert(pos, строка)")?;
+                    self.expect_p(P::Comma, tr!("insert(pos, string)", "insert(pos, строка)"))?;
                     let x = self.assign()?;
                     let x = self.rvalue(x)?;
                     if x.ty != Ty::Str {
-                        return self.fail("insert: вставляется string");
+                        return self.fail(tr!("insert requires a string", "insert: вставляется string"));
                     }
                     self.args_to_end()?;
                     self.rt_top(Rt::SInsert, 3, &[(x.k == Kd::R(true)) as i32, line], false)?;
@@ -3235,7 +3237,7 @@ impl<'a, 't> Ps<'a, 't> {
                     self.rt_top(Rt::SCmp, 2, &[((x.k == Kd::R(true)) as i32) << 1], true)?;
                     V::r(Ty::Int, false)
                 }
-                _ => return self.fail_at(mt, "у string нет такого метода"),
+                _ => return self.fail_at(mt, tr!("unknown string method", "у string нет такого метода")),
             },
             Ty::Vec(e) => {
                 let et = el_ty(e);
@@ -3261,7 +3263,7 @@ impl<'a, 't> Ps<'a, 't> {
                         let mut ow = false;
                         if e == El::Str {
                             if x.ty != Ty::Str {
-                                return self.fail("в vector<string> кладётся string");
+                                return self.fail(tr!("vector<string> requires string elements", "в vector<string> кладётся string"));
                             }
                             ow = x.k == Kd::R(true);
                         } else {
@@ -3297,13 +3299,13 @@ impl<'a, 't> Ps<'a, 't> {
                     }
                     b"insert" => {
                         self.arg_num(Ty::Int)?;
-                        self.expect_p(P::Comma, "insert(индекс, значение)")?;
+                        self.expect_p(P::Comma, tr!("insert(index, value)", "insert(индекс, значение)"))?;
                         let x = self.assign()?;
                         let x = self.rvalue(x)?;
                         let mut ow = false;
                         if e == El::Str {
                             if x.ty != Ty::Str {
-                                return self.fail("в vector<string> вставляется string");
+                                return self.fail(tr!("vector<string> accepts only strings", "в vector<string> вставляется string"));
                             }
                             ow = x.k == Kd::R(true);
                         } else {
@@ -3335,7 +3337,7 @@ impl<'a, 't> Ps<'a, 't> {
                         self.pop();
                         V::VOID
                     }
-                    _ => return self.fail_at(mt, "у vector нет такого метода"),
+                    _ => return self.fail_at(mt, tr!("unknown vector method", "у vector нет такого метода")),
                 }
             }
             _ => unreachable!(),
@@ -3387,7 +3389,7 @@ impl<'a, 't> Ps<'a, 't> {
             T::P(P::LParen) => {
                 self.adv()?;
                 let v = self.expr()?;
-                self.expect_p(P::RParen, "нужна )")?;
+                self.expect_p(P::RParen, tr!("expected ')'", "нужна )"))?;
                 Ok(v)
             }
             T::Kw(K::String) if self.peek()?.t == T::P(P::LParen) => {
@@ -3398,7 +3400,7 @@ impl<'a, 't> Ps<'a, 't> {
                 let v = self.rvalue(v)?;
                 let res = if self.eat_p(P::Comma)? {
                     if !v.ty.is_intlike() {
-                        return self.fail("string(n, c): n — целое");
+                        return self.fail(tr!("string(n, c) requires an integer n", "string(n, c): n — целое"));
                     }
                     self.arg_num(Ty::Char)?;
                     let n = self.reg(self.depth - 2);
@@ -3430,17 +3432,17 @@ impl<'a, 't> Ps<'a, 't> {
                     self.pop();
                     V::r(Ty::Str, true)
                 } else {
-                    return self.fail("string(…): строка, символ или (n, c); числа — через to_string");
+                    return self.fail(tr!("string expects a string, char or (n, c). Use to_string for numbers", "string(…): строка, символ или (n, c); числа — через to_string"));
                 };
-                self.expect_p(P::RParen, "нужна )")?;
+                self.expect_p(P::RParen, tr!("expected ')'", "нужна )"))?;
                 Ok(res)
             }
             T::Kw(K::String) => {
                 // string::npos
                 self.adv()?;
-                self.expect_p(P::ColonColon, "ожидалось string::npos")?;
+                self.expect_p(P::ColonColon, tr!("expected string::npos", "ожидалось string::npos"))?;
                 if !self.is_id(b"npos") {
-                    return self.fail("ожидалось string::npos");
+                    return self.fail(tr!("expected string::npos", "ожидалось string::npos"));
                 }
                 self.adv()?;
                 self.push_int(-1, Ty::Int)
@@ -3475,12 +3477,12 @@ impl<'a, 't> Ps<'a, 't> {
                     return self.push_int(c, ty);
                 }
                 if self.text(&t) == b"endl" {
-                    return self.fail("endl — только в cout << … << endl");
+                    return self.fail(tr!("use endl only in cout << … << endl", "endl — только в cout << … << endl"));
                 }
-                self.fail("неизвестное имя (переменная не объявлена?)")
+                self.fail(tr!("unknown name (undeclared variable?)", "неизвестное имя (переменная не объявлена?)"))
             }
-            T::Eof => self.fail("неожиданный конец файла"),
-            _ => self.fail("ожидалось выражение"),
+            T::Eof => self.fail(tr!("unexpected end of file", "неожиданный конец файла")),
+            _ => self.fail(tr!("expected an expression", "ожидалось выражение")),
         }
     }
 
@@ -3501,31 +3503,31 @@ impl<'a, 't> Ps<'a, 't> {
         let base = self.depth;
         for i in 0..f.np as usize {
             if i > 0 {
-                self.expect_p(P::Comma, "не хватает аргументов")?;
+                self.expect_p(P::Comma, tr!("too few arguments", "не хватает аргументов"))?;
             }
             if self.is_p(P::RParen) {
-                return self.fail_at(name, "не хватает аргументов");
+                return self.fail_at(name, tr!("too few arguments", "не хватает аргументов"));
             }
             let pt = f.pt[i];
             let v = self.assign()?;
             if f.pr[i] {
-                let Kd::L(lv) = v.k else { return self.fail("аргумент-ссылка: нужна переменная") };
+                let Kd::L(lv) = v.k else { return self.fail(tr!("reference argument must be a variable", "аргумент-ссылка: нужна переменная")) };
                 if v.ty != pt {
-                    return self.fail("тип аргумента-ссылки должен совпадать точно");
+                    return self.fail(tr!("reference argument type must match exactly", "тип аргумента-ссылки должен совпадать точно"));
                 }
                 if pt.is_obj() {
                     self.rvalue(v)?;
                 } else {
                     let byte = self.lv_addr(lv)?;
                     if byte {
-                        return self.fail("char-элемент строки/массива нельзя передать как char& — скопируйте в переменную");
+                        return self.fail(tr!("cannot pass a string or array element as char&. Copy it to a variable", "char-элемент строки/массива нельзя передать как char& — скопируйте в переменную"));
                     }
                 }
             } else {
                 let v = self.rvalue(v)?;
                 if pt.is_obj() {
                     if v.ty != pt {
-                        return self.fail("тип аргумента не совпадает");
+                        return self.fail(tr!("argument type mismatch", "тип аргумента не совпадает"));
                     }
                     self.own(v)?;
                 } else {
@@ -3534,7 +3536,7 @@ impl<'a, 't> Ps<'a, 't> {
             }
         }
         if !self.is_p(P::RParen) {
-            return self.fail_at(name, "слишком много аргументов");
+            return self.fail_at(name, tr!("too many arguments", "слишком много аргументов"));
         }
         self.adv()?;
         let n = f.np as u32;
@@ -3547,7 +3549,7 @@ impl<'a, 't> Ps<'a, 't> {
             self.emit(call8(d >> 2))?;
         } else {
             if self.ws.ncfix == MAXCFIX {
-                return self.fail("слишком много вызовов функций до их определения");
+                return self.fail(tr!("too many calls before function definitions", "слишком много вызовов функций до их определения"));
             }
             self.ws.cfix[self.ws.ncfix] = (self.code as u16, fi as u8);
             self.ws.ncfix += 1;
@@ -3567,9 +3569,38 @@ impl<'a, 't> Ps<'a, 't> {
         let v = self.assign()?;
         let v = self.rvalue(v)?;
         if v.ty != Ty::Str {
-            return self.fail("ожидалась string");
+            return self.fail(tr!("expected a string", "ожидалась string"));
         }
         Ok(v.k == Kd::R(true))
+    }
+
+    /// Вызов функции `<mtools.h>`: два аргумента-слова (недостающие — 0),
+    /// затем op и маска «строку освободить».
+    fn hw_call(&mut self, nm: &[u8]) -> R<V> {
+        let &(_, op, args, ret) = crate::abi::hw::FUNCS.iter().find(|f| f.0.as_bytes() == nm).unwrap();
+        let mut owned = 0i32;
+        for (i, &a) in args.iter().enumerate() {
+            if i > 0 {
+                self.expect_p(P::Comma, tr!("too few arguments", "не хватает аргументов"))?;
+            }
+            if a == b's' {
+                if self.arg_str()? {
+                    owned |= 1 << i;
+                }
+            } else {
+                self.arg_num(Ty::Int)?;
+            }
+        }
+        self.args_to_end()?;
+        for _ in args.len()..2 {
+            let _ = self.push_int(0, Ty::Int)?;
+        }
+        self.rt_top(Rt::Hw, 2, &[op, owned], ret != b'v')?;
+        Ok(match ret {
+            b'v' => V::VOID,
+            b's' => V::r(Ty::Str, true),
+            _ => V::r(Ty::Int, false),
+        })
     }
 
     fn builtin(&mut self, name: Tok) -> R<V> {
@@ -3602,9 +3633,9 @@ impl<'a, 't> Ps<'a, 't> {
                     self.adv()?;
                     self.expect_p(P::Comma, "getline(cin, s)")?;
                     let v = self.assign()?;
-                    let Kd::L(lv) = v.k else { return self.fail("getline(cin, переменная)") };
+                    let Kd::L(lv) = v.k else { return self.fail(tr!("getline(cin, variable)", "getline(cin, переменная)")) };
                     if v.ty != Ty::Str {
-                        return self.fail("getline читает в string");
+                        return self.fail(tr!("getline requires a string destination", "getline читает в string"));
                     }
                     self.args_to_end()?;
                     let r = self.push()?;
@@ -3624,7 +3655,7 @@ impl<'a, 't> Ps<'a, 't> {
                 match v.ty {
                     Ty::Float => self.rt_top(Rt::SFromFloat, 1, &[], true)?,
                     Ty::Int | Ty::Char | Ty::Bool => self.rt_top(Rt::SFromInt, 1, &[], true)?,
-                    _ => return self.fail("to_string(число)"),
+                    _ => return self.fail(tr!("to_string(number)", "to_string(число)")),
                 }
                 Ok(V::r(Ty::Str, true))
             }
@@ -3656,7 +3687,7 @@ impl<'a, 't> Ps<'a, 't> {
                         self.lastk = None;
                         Ok(V::r(Ty::Int, false))
                     }
-                    _ => self.fail("abs(число)"),
+                    _ => self.fail(tr!("abs(number)", "abs(число)")),
                 }
             }
             b"min" | b"max" => {
@@ -3667,7 +3698,7 @@ impl<'a, 't> Ps<'a, 't> {
                 let b = self.rvalue(b)?;
                 self.args_to_end()?;
                 if !a.ty.is_num() || !b.ty.is_num() {
-                    return self.fail("min/max — для чисел");
+                    return self.fail(tr!("min/max require numbers", "min/max — для чисел"));
                 }
                 let ar = self.reg(self.depth - 2);
                 let br = self.top();
@@ -3690,7 +3721,7 @@ impl<'a, 't> Ps<'a, 't> {
             }
             b"swap" => {
                 let a = self.assign()?;
-                let Kd::L(la) = a.k else { return self.fail("swap(переменная, переменная)") };
+                let Kd::L(la) = a.k else { return self.fail(tr!("swap(variable, variable)", "swap(переменная, переменная)")) };
                 let ab = if a.ty.is_obj() {
                     self.rvalue(a)?;
                     false
@@ -3699,9 +3730,9 @@ impl<'a, 't> Ps<'a, 't> {
                 };
                 self.expect_p(P::Comma, "swap(a, b)")?;
                 let b = self.assign()?;
-                let Kd::L(lb) = b.k else { return self.fail("swap(переменная, переменная)") };
+                let Kd::L(lb) = b.k else { return self.fail(tr!("swap(variable, variable)", "swap(переменная, переменная)")) };
                 if a.ty != b.ty {
-                    return self.fail("swap: типы должны совпадать");
+                    return self.fail(tr!("swap requires matching types", "swap: типы должны совпадать"));
                 }
                 let bb = if b.ty.is_obj() {
                     self.rvalue(b)?;
@@ -3715,7 +3746,7 @@ impl<'a, 't> Ps<'a, 't> {
                     return Ok(V::VOID);
                 }
                 if ab != bb {
-                    return self.fail("swap: char-элемент и переменная — разные виды памяти");
+                    return self.fail(tr!("swap: char element and variable have different storage", "swap: char-элемент и переменная — разные виды памяти"));
                 }
                 let pa = self.reg(self.depth - 2);
                 let pb = self.top();
@@ -3737,25 +3768,25 @@ impl<'a, 't> Ps<'a, 't> {
                 Ok(V::VOID)
             }
             b"sort" | b"reverse" => {
-                let vt = self.ident("sort(v) или sort(v.begin(), v.end())")?;
-                let Some(var) = self.find_var(&vt) else { return self.fail_at(vt, "неизвестная переменная") };
-                let Ty::Vec(e) = var.ty else { return self.fail_at(vt, "sort/reverse — для vector") };
+                let vt = self.ident(tr!("sort(v) or sort(v.begin(), v.end())", "sort(v) или sort(v.begin(), v.end())"))?;
+                let Some(var) = self.find_var(&vt) else { return self.fail_at(vt, tr!("unknown variable", "неизвестная переменная")) };
+                let Ty::Vec(e) = var.ty else { return self.fail_at(vt, tr!("sort/reverse require a vector", "sort/reverse — для vector")) };
                 if self.eat_p(P::Dot)? {
                     // v.begin(), v.end()
                     if !self.is_id(b"begin") {
-                        return self.fail("ожидалось v.begin()");
+                        return self.fail(tr!("expected v.begin()", "ожидалось v.begin()"));
                     }
                     self.adv()?;
                     self.expect_p(P::LParen, "begin()")?;
                     self.expect_p(P::RParen, "begin()")?;
                     self.expect_p(P::Comma, "sort(v.begin(), v.end())")?;
-                    let vt2 = self.ident("ожидалось v.end()")?;
+                    let vt2 = self.ident(tr!("expected v.end()", "ожидалось v.end()"))?;
                     if self.text(&vt2) != self.text(&vt) {
-                        return self.fail_at(vt2, "begin() и end() должны быть одного vector");
+                        return self.fail_at(vt2, tr!("begin() and end() must refer to the same vector", "begin() и end() должны быть одного vector"));
                     }
                     self.expect_p(P::Dot, "v.end()")?;
                     if !self.is_id(b"end") {
-                        return self.fail("ожидалось v.end()");
+                        return self.fail(tr!("expected v.end()", "ожидалось v.end()"));
                     }
                     self.adv()?;
                     self.expect_p(P::LParen, "end()")?;
@@ -3763,7 +3794,7 @@ impl<'a, 't> Ps<'a, 't> {
                 }
                 self.args_to_end()?;
                 if nm == b"sort" && e == El::Bool {
-                    return self.fail("sort для vector<bool> не нужен");
+                    return self.fail(tr!("sort is unnecessary for vector<bool>", "sort для vector<bool> не нужен"));
                 }
                 let lv = if var.glob { Lv::Glob(var.off) } else { Lv::Loc(var.off) };
                 self.lv_load(lv)?;
@@ -3808,11 +3839,17 @@ impl<'a, 't> Ps<'a, 't> {
                 self.call_rt(Rt::Args, &[], &[], Some(r))?;
                 Ok(V::r(Ty::Str, true))
             }
+            _ if crate::abi::hw::FUNCS.iter().any(|f| f.0.as_bytes() == nm) => {
+                if !self.ws.lx.mtools {
+                    return self.fail_at(name, tr!("board function requires #include <mtools.h>", "функция платы: добавьте #include <mtools.h>"));
+                }
+                self.hw_call(nm)
+            }
             _ => {
                 if let Some(&(_, id, n)) = math::NAMES.iter().find(|(m, _, _)| m.as_bytes() == nm) {
                     self.arg_num(Ty::Float)?;
                     if n == 2 {
-                        self.expect_p(P::Comma, "функции нужны 2 аргумента")?;
+                        self.expect_p(P::Comma, tr!("function requires 2 arguments", "функции нужны 2 аргумента"))?;
                         self.arg_num(Ty::Float)?;
                     } else {
                         self.push_int(0, Ty::Int)?;
@@ -3822,7 +3859,7 @@ impl<'a, 't> Ps<'a, 't> {
                     let _ = line;
                     return Ok(V::r(if math::returns_int(id) { Ty::Bool } else { Ty::Float }, false));
                 }
-                self.fail_at(name, "неизвестная функция (объявите её выше или добавьте прототип)")
+                self.fail_at(name, tr!("unknown function. Declare it earlier or add a prototype", "неизвестная функция (объявите её выше или добавьте прототип)"))
             }
         }
     }

@@ -10,6 +10,7 @@ name = "multidat"
 path = "./src/bin/main.rs"
 
 [dependencies]
+mdat-lang = { path = "../../lang" }
 esp-hal = { version = "~1.1.2", features = ["esp32", "log-04", "unstable"] }
 
 
@@ -25,7 +26,24 @@ esp-backtrace = { version = "0.19.0", features = [
   "println",
 ] }
 esp-println = { version = "0.17.0", features = ["esp32", "log-04"] }
+esp-radio = { version = "0.18.0", default-features = false, features = ["esp32", "wifi", "esp-alloc", "log-04", "unstable"] }
+esp-alloc = { version = "0.10.0", features = ["esp32"] }
+esp-radio-rtos-driver = { version = "0.3.0", features = ["esp32", "ipc-implementations"] }
+smoltcp = { version = "0.12", default-features = false, features = ["medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp", "socket-dhcpv4", "socket-dns", "socket-icmp", "alloc"] }
+embassy-net-driver = "0.2"
+esp-storage = { version = "0.9.0", features = ["esp32"] }
+embedded-storage = "0.3"
+sha2 = { version = "0.10", default-features = false }
+sunset = { path = "../vendor/sunset", default-features = false }
+getrandom = { version = "0.2", features = ["custom"] }
+ed25519-dalek = { version = "2.2", default-features = false }
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
+
+[features]
+# Bluetooth LE (wli bt): стеку BT нужно 64 КБ DRAM в начале памяти.
+bt = ["esp-radio/ble", "esp-radio/coex"]
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
 [profile.dev]

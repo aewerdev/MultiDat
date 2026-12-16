@@ -39,7 +39,7 @@ macro_rules! entry {
         pub extern "C" fn _start(sys: &'static $crate::abi::SysTable, args: *const u8, len: usize) -> i32 {
             $crate::__init(sys);
             if sys.abi_version != $crate::abi::ABI_VERSION {
-                $crate::eprintln!("ABI ядра {} != {}", sys.abi_version, $crate::abi::ABI_VERSION);
+                $crate::eprintln!("kernel ABI {} != {}", sys.abi_version, $crate::abi::ABI_VERSION);
                 return 126;
             }
             let a = unsafe { core::slice::from_raw_parts(args, len) };

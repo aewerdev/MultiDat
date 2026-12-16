@@ -1,5 +1,6 @@
 //! Интерактивная консоль платы (вкладка «Терминал» в будущем GUI).
 
+use mdat_lang::tr;
 use mdat::board::Board;
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -18,7 +19,7 @@ pub fn attach(b: &mut Board, until_exit: bool) -> Result<Option<i32>> {
     // Без терминала (конвейер, CI): только вывод платы, stdin построчно.
     let interactive = std::io::stdin().is_terminal();
     if interactive {
-        eprintln!("mdat: консоль подключена, выход — Ctrl-]\r");
+        tr!(eprintln, "mdat: console connected. Press Ctrl-] to exit.\r", "mdat: консоль подключена, выход — Ctrl-]\r");
         terminal::enable_raw_mode()?;
     }
 

@@ -4,6 +4,7 @@
 //! каналов ожидания: канал — любое число-адрес, процесс спит на нём, пока
 //! кто-то не вызовет `wakeup` с тем же каналом (или не истечёт таймаут).
 
+use mdat_lang::tr;
 use super::kern_sig;
 use super::machdep;
 use super::param::*;
@@ -130,7 +131,7 @@ impl Kernel {
         if old != 0 && !machdep::stack_ok(&self.procs[old]) {
             self.stack_overflows += 1;
             let pid = self.procs[old].pid;
-            crate::kprintf!("pid {} ({}): переполнение стека, процесс убит\n", pid, self.procs[old].comm.as_str());
+            tr!(crate::kprintf, "pid {} ({}): stack overflow, process killed\n", "pid {} ({}): переполнение стека, процесс убит\n", pid, self.procs[old].comm.as_str());
             self.exit1(old, 128 + mdat_abi::sig::SIGSEGV);
         }
 
@@ -171,6 +172,7 @@ impl Kernel {
             self.nswitch += 1;
         }
         self.curproc = next;
+        super::tty::select_remote(self.procs[next].remote);
         self.quantum_left = self.quantum;
         *frame = self.procs[next].ctx;
     }

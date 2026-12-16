@@ -1,1 +1,1 @@
-COMPILE ERROR 2:13: ошибка: string не превращается в число неявно: используйте stoi()/stof() ["str"]
+COMPILE ERROR 2:13: error: cannot convert string to number implicitly. Use stoi() or stof() ["str"]

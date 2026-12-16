@@ -23,12 +23,21 @@ macro_rules! printf {
     }};
 }
 
+/// Сообщения ядра всегда идут на UART, в том числе из прерываний.
+pub struct Uart;
+impl fmt::Write for Uart {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        super::tty::uart_write(s.as_bytes());
+        Ok(())
+    }
+}
+
 /// `kprintf`/`log(9)` — в консоль и в msgbuf.
 #[macro_export]
 macro_rules! kprintf {
     ($($a:tt)*) => {{
         let _ = core::fmt::Write::write_fmt(&mut $crate::kern::subr_prf::MsgBufWriter, format_args!($($a)*));
-        let _ = core::fmt::Write::write_fmt(&mut $crate::kern::subr_prf::Console, format_args!($($a)*));
+        let _ = core::fmt::Write::write_fmt(&mut $crate::kern::subr_prf::Uart, format_args!($($a)*));
     }};
 }
 

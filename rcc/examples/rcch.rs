@@ -3,6 +3,7 @@
 //!   rcch run FILE.c [ARGS…]  — скомпилировать и выполнить в эмуляторе Xtensa
 //!   rcch test DIR            — прогнать DIR/*.c, сравнить вывод с *.out (вход — *.in)
 
+use mdat_lang::tr;
 use rcc::emu::{self, Program};
 use std::io::{Read, Write};
 
@@ -16,7 +17,7 @@ fn disasm(b: &Program) {
         .arg(&bin)
         .status();
     if st.is_err() {
-        eprintln!("objdump не найден (XTENSA_OBJDUMP)");
+        tr!(eprintln, "objdump not found (XTENSA_OBJDUMP)", "objdump не найден (XTENSA_OBJDUMP)");
     }
 }
 
@@ -36,7 +37,8 @@ fn main() {
                     std::process::exit(1);
                 }
             };
-            eprintln!(
+            tr!(eprintln,
+                "[rcc] {} B code ({} literals), {} B data, {} functions",
                 "[rcc] код {} Б (пул {} литералов), данные {} Б, функций {}",
                 b.out.code_len,
                 b.out.lits,
@@ -62,8 +64,10 @@ fn main() {
             let r = emu::run(&b, opts);
             std::io::stdout().flush().unwrap();
             match r.status {
-                Ok(c) => eprintln!("[exit {c}] шагов {} глубина {} куча пик {} утечки {}", r.steps, r.depth, r.heap_peak, r.leaks),
-                Err(m) => eprintln!("[ошибка] {m}"),
+                Ok(c) => tr!(eprintln,
+                    "[exit {c}] {} steps, depth {}, peak heap {} B, {} leaks",
+                    "[exit {c}] шагов {} глубина {} куча пик {} утечки {}", r.steps, r.depth, r.heap_peak, r.leaks),
+                Err(m) => tr!(eprintln, "[error] {m}", "[ошибка] {m}"),
             }
         }
         "test" => {
@@ -72,7 +76,9 @@ fn main() {
             let mut bad = 0;
             for f in &files {
                 let src = std::fs::read(f).unwrap();
-                let exp = std::fs::read(f.with_extension("out")).ok();
+                let ru = f.with_extension("ru.out");
+                let expected = if mdat_lang::russian() && ru.exists() { ru } else { f.with_extension("out") };
+                let exp = std::fs::read(&expected).ok();
                 let input = std::fs::read(f.with_extension("in")).unwrap_or_default();
                 let name = f.file_name().unwrap().to_string_lossy();
                 let got: Vec<u8> = match emu::build(&src) {
@@ -99,16 +105,16 @@ fn main() {
                         std::fs::write(f.with_extension("got"), &got).unwrap();
                     }
                     None => {
-                        println!("new  {name} (записан .out)");
-                        std::fs::write(f.with_extension("out"), &got).unwrap();
+                        tr!(println, "new  {name} (wrote .out)", "new  {name} (записан .out)");
+                        std::fs::write(expected, &got).unwrap();
                     }
                 }
             }
-            println!("{} тестов, провалено {bad}", files.len());
+            tr!(println, "{} tests, {bad} failed", "{} тестов, провалено {bad}", files.len());
             if bad > 0 {
                 std::process::exit(1);
             }
         }
-        _ => eprintln!("неизвестная команда"),
+        _ => tr!(eprintln, "unknown command", "неизвестная команда"),
     }
 }

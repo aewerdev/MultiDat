@@ -1,15 +1,15 @@
-// Интерактивная игра: введите число в поле ввода под выводом.
+// Type a number in the input field below the output.
 int main() {
     srand(millis());
     int secret = rand() % 100 + 1;
-    printf("Я загадал число от 1 до 100. Угадайте!\n");
+    printf("Guess the number from 1 to 100!\n");
     for (int tries = 1; tries <= 7; tries++) {
-        printf("Попытка %d: ", tries);
+        printf("Attempt %d: ", tries);
         int x;
         cin >> x;
-        if (x == secret) { printf("Верно за %d попыток!\n", tries); return 0; }
-        cout << (x < secret ? "Больше" : "Меньше") << endl;
+        if (x == secret) { printf("Correct! Attempts: %d\n", tries); return 0; }
+        cout << (x < secret ? "Higher" : "Lower") << endl;
     }
-    printf("Не угадали: было %d\n", secret);
+    printf("Out of guesses. The number was %d\n", secret);
     return 1;
 }

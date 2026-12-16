@@ -6,6 +6,7 @@ description = "MultiDat host tool: build, load and run programs on MultiDat boar
 license = "BSD-3-Clause"
 
 [dependencies]
+mdat-lang = { path = "../../lang", features = ["host"] }
 anyhow = "1"
 serialport = { version = "4", default-features = false }
 object = { version = "0.36", default-features = false, features = ["read_core", "elf", "std"] }

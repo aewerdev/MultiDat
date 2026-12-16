@@ -1,1 +1,1 @@
-COMPILE ERROR 2:14: ошибка: нужна ; после объявления
+COMPILE ERROR 2:14: error: expected ';' after declaration

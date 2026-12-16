@@ -6,6 +6,7 @@
 //! запускаются по имени, как из $PATH, или `exec N`. Строки `load`/`T`/`D`/`E` —
 //! протокол установки программ с хоста (`mdat run`).
 
+use mdat_lang::tr;
 use crate::kern::kern_exec::{self, LoadInfo, SlotState};
 use crate::kern::kern_sig::{signame, signum};
 use crate::kern::param::*;
@@ -16,36 +17,56 @@ use crate::kern::{kern_exit, kern_sysctl, machdep, subr_heap, tmpfs, tty, with_k
 use crate::printf;
 use mdat_abi::errno::*;
 
-const MAXWORDS: usize = 16;
+mod users;
+mod vi;
+mod fastfetch;
+mod wli;
 
-fn strerror(e: i32) -> &'static str {
+pub const MAXWORDS: usize = 16;
+
+pub fn strerror(e: i32) -> &'static str {
     match e {
         EPERM => "Operation not permitted",
         ENOENT => "No such file or directory",
         ESRCH => "No such process",
         EINTR => "Interrupted system call",
         EIO => "Input/output error (CRC)",
-        E2BIG => "Argument list too long / слишком большой образ",
+        E2BIG => tr!("Argument list too long or image too large", "Argument list too long / слишком большой образ"),
         ENOEXEC => "Exec format error",
         ECHILD => "No child processes",
-        ENOMEM => "Cannot allocate memory (нет свободного стека)",
-        ENOSPC => "No space left on device (tmpfs полна)",
+        ENOMEM => tr!("Cannot allocate memory (no free stack)", "Cannot allocate memory (нет свободного стека)"),
+        ENOSPC => tr!("No space left on device (tmpfs full)", "No space left on device (tmpfs полна)"),
         EBUSY => "Device busy",
         EINVAL => "Invalid argument",
         EAGAIN => "Resource temporarily unavailable (kern.maxproc)",
         EPROCLIM => "Too many processes (maxprocperuid)",
+        EACCES => "Permission denied",
+        EMFILE => tr!("Too many open files (sockets)", "Too many open files (сокетов)"),
+        EPIPE => "Broken pipe",
+        EADDRINUSE => "Address already in use",
+        ENETDOWN => "Network is down (wli wifi on)",
+        ENETUNREACH => tr!("Network is unreachable (no IP address)", "Network is unreachable (нет IP-адреса)"),
+        ENOBUFS => "No buffer space available",
+        ETIMEDOUT => "Operation timed out",
+        ECONNREFUSED => "Connection refused",
+        EEXIST => "File exists",
         _ => "Unknown error",
     }
 }
 
 pub extern "C" fn sh_main(_: u32) -> ! {
+    users::reset_cred();
     let mut line = [0u8; 256];
     loop {
+        if tty::remote() && crate::kern::sshd::hung_up() { kern_exit::exit(0); }
         reap_background();
-        printf!("# ");
+        if !tty::remote() || crate::kern::sshd::interactive() {
+            printf!("{}", users::prompt());
+        }
         let n = match tty::ttread(&mut line, 0) {
             Ok(Some(n)) => n,
             Ok(None) => {
+                if tty::remote() { kern_exit::exit(0); }
                 printf!("\n");
                 continue;
             }
@@ -55,23 +76,79 @@ pub extern "C" fn sh_main(_: u32) -> ! {
             }
         };
         let Ok(s) = core::str::from_utf8(&line[..n]) else {
-            printf!("sh: не UTF-8\n");
+            tr!(printf, "sh: invalid UTF-8\n", "sh: не UTF-8\n");
             continue;
         };
-        let mut words: [&str; MAXWORDS] = [""; MAXWORDS];
-        let mut argc = 0;
-        for w in s.split_whitespace() {
-            if argc == MAXWORDS {
-                break;
-            }
-            words[argc] = w;
-            argc += 1;
+        if s.trim_start().starts_with('#') {
+            if tty::remote() && crate::kern::sshd::single_command() { kern_exit::exit(0); }
+            continue;
         }
-        if argc == 0 || words[0].starts_with('#') {
+        let mut store = [0u8; 256];
+        let mut words: [&str; MAXWORDS] = [""; MAXWORDS];
+        let argc = match split_words(s, &mut store, &mut words) {
+            Ok(n) => n,
+            Err(e) => {
+                printf!("sh: {}\n", e);
+                if tty::remote() && crate::kern::sshd::single_command() { kern_exit::exit(2); }
+                continue;
+            }
+        };
+        if argc == 0 {
             continue;
         }
         run(&words[..argc], s);
+        if tty::remote() && crate::kern::sshd::single_command() { kern_exit::exit(0); }
     }
+}
+
+/// Разбор строки на слова с кавычками ("…" и '…') и `\` — как в sh(1).
+pub fn split_words<'a>(s: &str, store: &'a mut [u8], words: &mut [&'a str]) -> Result<usize, &'static str> {
+    let b = s.as_bytes();
+    let mut spans: [(usize, usize); MAXWORDS] = [(0, 0); MAXWORDS];
+    let (mut i, mut o, mut n) = (0usize, 0usize, 0usize);
+    while i < b.len() {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i == b.len() {
+            break;
+        }
+        if n == words.len().min(MAXWORDS) {
+            return Err(tr!("too many words", "слишком много слов"));
+        }
+        let start = o;
+        let mut quote = 0u8;
+        while i < b.len() && (quote != 0 || !b[i].is_ascii_whitespace()) {
+            let c = b[i];
+            i += 1;
+            match (quote, c) {
+                (0, b'"' | b'\'') => quote = c,
+                (q, c) if q != 0 && c == q => quote = 0,
+                (0 | b'"', b'\\') if i < b.len() => {
+                    store[o] = b[i];
+                    o += 1;
+                    i += 1;
+                }
+                _ => {
+                    if o == store.len() {
+                        return Err(tr!("line too long", "строка слишком длинная"));
+                    }
+                    store[o] = c;
+                    o += 1;
+                }
+            }
+        }
+        if quote != 0 {
+            return Err(tr!("unterminated quote", "незакрытая кавычка"));
+        }
+        spans[n] = (start, o);
+        n += 1;
+    }
+    let store: &'a [u8] = store;
+    for k in 0..n {
+        words[k] = core::str::from_utf8(&store[spans[k].0..spans[k].1]).map_err(|_| tr!("invalid UTF-8", "не UTF-8"))?;
+    }
+    Ok(n)
 }
 
 fn clear_signals() {
@@ -92,8 +169,12 @@ fn run(argv: &[&str], raw: &str) {
         Some(&"&") => (true, &argv[..argv.len() - 1]),
         _ => (false, argv),
     };
+    if argv.is_empty() { return; }
     match argv[0] {
+        "sshd" => crate::kern::sshd::command(&argv[1..]),
+        "load" if tty::remote() => tr!(printf, "load: USB only\n", "load: только USB\n"),
         "help" | "?" => help(),
+        "lang" => language(&argv[1..]),
         "echo" => {
             // Аргументы как есть — без разбиения (sh-маркер __MDAT_SYNC__ и т.п.).
             let rest = raw.trim_start().strip_prefix("echo").unwrap_or("").trim();
@@ -114,7 +195,27 @@ fn run(argv: &[&str], raw: &str) {
             None => printf!("usage: exec N|name [args] [&]\n"),
         },
         "spin" => spawn_spin(bg),
-        "ls" => ls(),
+        "ls" => users::ls(&argv[1..]),
+        "whoami" => users::whoami(),
+        "vi" | "vim" | "edit" => vi::vi(&argv[1..]),
+        "fastfetch" | "neofetch" => fastfetch::fastfetch(),
+        "id" => users::id(&argv[1..]),
+        "sudo" => users::sudo(&argv[1..]),
+        "su" => users::su(&argv[1..]),
+        "exit" | "logout" => {
+            if !users::su_exit() {
+                if tty::remote() { kern_exit::exit(0); }
+                tr!(printf,
+                    "exit: local board console. Press Ctrl-] to close mdat console.\n",
+                    "exit: это консоль платы — выходить некуда (Ctrl-] закрывает mdat console)\n");
+            }
+        }
+        "passwd" => users::passwd(&argv[1..]),
+        "chmod" => users::chmod(&argv[1..]),
+        "chown" => users::chown(&argv[1..]),
+        "touch" => users::touch(&argv[1..]),
+        "date" => users::date(&argv[1..]),
+        "kenv" => users::kenv_cmd(&argv[1..]),
         "cat" => match argv {
             [_, ">", f] => cat_to(f),
             [_, f] if f.starts_with('>') && f.len() > 1 => cat_to(&f[1..]),
@@ -123,18 +224,18 @@ fn run(argv: &[&str], raw: &str) {
                     cat(f);
                 }
             }
-            _ => printf!("usage: cat файл… | cat > файл\n"),
+            _ => tr!(printf, "usage: cat FILE... | cat > FILE\n", "usage: cat файл… | cat > файл\n"),
         },
         "rm" => {
             for f in &argv[1..] {
                 if let Err(e) = tmpfs::remove(f) {
-                    printf!("rm: {}: {}\n", f, strerror(e));
+                    printf!("rm: {}: {}\n", f, users::strerr_fs(e));
                 }
             }
         }
         "put" => match argv.get(1) {
             Some(f) => put(f),
-            None => printf!("ERR usage: put имя\n"),
+            None => tr!(printf, "ERR usage: put NAME\n", "ERR usage: put имя\n"),
         },
         "rcc" | "cc" => rcc(&argv[1..], bg),
         "wait" => {
@@ -145,10 +246,15 @@ fn run(argv: &[&str], raw: &str) {
                 Err(e) => printf!("wait: {}\n", strerror(e)),
             }
         }
+        "rctl" if argv.len() > 1 && !users::need_root("rctl") => {}
         "rctl" => rctl(&argv[1..]),
+        "wli" => wli::wli(&argv[1..]),
+        "ping" => wli::ping(&argv[1..]),
+        "host" | "nslookup" => wli::host(&argv[1..]),
         "dmesg" => msgbuf_read(|b| tty::tty_write(b)),
         "vmstat" | "free" => vmstat(),
         "hostname" => match argv.get(1) {
+            Some(_) if !users::need_root("hostname") => {}
             Some(h) => {
                 if let Err(e) = kern_sysctl::sysctl_set("kern.hostname", h) {
                     printf!("hostname: {}\n", strerror(e));
@@ -165,8 +271,9 @@ fn run(argv: &[&str], raw: &str) {
                 printf!("{}\n", OSTYPE);
             }
         }
+        "reboot" if !users::need_root("reboot") => {}
         "reboot" => {
-            printf!("Перезагрузка…\n");
+            tr!(printf, "Rebooting…\n", "Перезагрузка…\n");
             for _ in 0..20_000 {
                 core::hint::spin_loop();
             }
@@ -176,15 +283,61 @@ fn run(argv: &[&str], raw: &str) {
             // Поиск программы по имени среди слотов — как по $PATH.
             match find_slot(name) {
                 Some(n) => exec_slot(n, &argv[1..], bg),
-                None => printf!("sh: {}: not found (help — список команд)\n", name),
+                None => {
+                    tr!(printf,
+                        "sh: {}: command not found (type help for a list of commands)\n",
+                        "sh: {}: not found (help — список команд)\n", name);
+                    if tty::remote() && crate::kern::sshd::single_command() { kern_exit::exit(127); }
+                }
             }
         }
     }
 }
 
+/// Язык общий для UART, SSH, диагностики RCC и исходников в ROMFS.
+fn language(args: &[&str]) {
+    use crate::kern::kern_environment as env;
+    match args {
+        [] => {}
+        [code @ ("en" | "ru")] | [code @ ("en" | "ru"), "--save"] => {
+            if args.len() == 2 {
+                if !users::need_root("lang") { return; }
+                if env::getenv("lang").as_deref() != Some(*code) {
+                    if let Err(e) = env::setenv("lang", Some(code)) {
+                        return printf!("lang: {}\n", strerror(e));
+                    }
+                }
+            }
+            mdat_lang::set_russian(*code == "ru");
+        }
+        _ => return printf!("usage: lang [en|ru] [--save]\n"),
+    }
+    printf!("{}\n", mdat_lang::code());
+}
+
 fn help() {
-    printf!(
+    tr!(printf,
+        "Built-in commands:\n\
+         \x20 lang [en|ru] [--save]  show or change the board language\n\
+         \x20 sshd [status|authorize ssh-ed25519 KEY|off]  SSH (configure over USB)\n\
+         \x20 ps                     list processes\n\
+         \x20 kill [-SIG] PID        send a signal (kill -l lists signals)\n\
+         \x20 renice N PID           change scheduling priority\n\
+         \x20 sysctl [-a] [NAME[=VALUE]]  kernel parameters\n\
+         \x20 rctl [-a RULE]         resource limits, e.g. user:0:maxproc:deny=N\n\
+         \x20 uptime, vmstat, dmesg, uname [-a], hostname [NAME], reboot\n\
+         \x20 slots                  list program slots\n\
+         \x20 exec N|NAME [ARGS] [&] run a slot by number or name\n\
+         \x20 spin [&]               run a scheduler load test\n\
+         \x20 ls [-l], cat FILE, cat > FILE (end with ^D), rm FILE\n\
+         \x20 vi FILE, touch FILE, chmod, chown, put, date, kenv, fastfetch\n\
+         \x20 whoami, id, sudo, su, passwd, exit, wli, ping, host\n\
+         \x20 rcc FILE.c [-o NAME] [-r [ARGS...]]  compile on board, -r also runs\n\
+         \x20 wait [PID]             wait for a background process\n\
+         Keys: ^C interrupts the foreground process, ^U clears the line, ^D sends EOF.\n",
         "Встроенные команды:\n\
+         \x20 lang [en|ru] [--save]  язык платы\n\
+         \x20 sshd [status|authorize ssh-ed25519 KEY|off]  SSH (настройка по USB)\n\
          \x20 ps                     процессы (PID PPID STAT PRI NI %CPU TIME WCHAN)\n\
          \x20 kill [-SIG] pid        послать сигнал (kill -l — список)\n\
          \x20 renice n pid           изменить nice\n\
@@ -198,6 +351,8 @@ fn help() {
          \x20 ls, cat файл, cat > файл (до ^D), rm файл   файлы tmpfs (в RAM)\n\
          \x20 rcc файл.c [-o имя] [-r [арг…]]   компилятор RCC (C на плате);\n\
          \x20                        -r — сразу запустить; программа доступна по имени\n\
+         \x20 vi файл, touch файл, chmod, chown, put, date, kenv, fastfetch\n\
+         \x20 whoami, id, sudo, su, passwd, exit, wli, ping, host\n\
          \x20 wait [pid]             дождаться фонового процесса\n\
          Клавиши: ^C — SIGINT процессу переднего плана, ^U — стереть строку, ^D — EOF.\n"
     );
@@ -269,7 +424,8 @@ fn uptime() {
     let (ticks, n, la) = with_kernel(|k| (k.ticks, k.nprocs(), k.loadav));
     let secs = ticks / HZ as u64;
     let (a, b, c) = (load_str(la[0]), load_str(la[1]), load_str(la[2]));
-    printf!(
+    tr!(printf,
+        "up {}:{:02}:{:02}, {} processes, load averages: {}.{:02}, {}.{:02}, {}.{:02}\n",
         "up {}:{:02}:{:02}, {} процессов, load averages: {}.{:02}, {}.{:02}, {}.{:02}\n",
         secs / 3600,
         (secs / 60) % 60,
@@ -297,6 +453,9 @@ fn sysctl(args: &[&str]) {
             a => {
                 any = true;
                 if let Some((name, val)) = a.split_once('=') {
+                    if !users::need_root("sysctl") {
+                        return;
+                    }
                     let old = kern_sysctl::sysctl_get(name);
                     match kern_sysctl::sysctl_set(name, val) {
                         Ok(()) => printf!("{}: {} -> {}\n", name, old.map(|v| v).unwrap_or_default().as_str(), val),
@@ -318,7 +477,7 @@ fn sysctl(args: &[&str]) {
         }
     }
     if !any {
-        printf!("usage: sysctl [-a] [-d] имя[=значение] ...\n");
+        tr!(printf, "usage: sysctl [-a] [-d] NAME[=VALUE] ...\n", "usage: sysctl [-a] [-d] имя[=значение] ...\n");
     }
 }
 
@@ -338,14 +497,14 @@ fn kill(args: &[&str]) {
         Some(&"-s") => {
             sig = match args.get(1).and_then(|s| signum(s)) {
                 Some(s) => s,
-                None => return printf!("kill: неизвестный сигнал\n"),
+                None => return tr!(printf, "kill: unknown signal\n", "kill: неизвестный сигнал\n"),
             };
             rest = &args[2.min(args.len())..];
         }
         Some(a) if a.starts_with('-') => {
             sig = match signum(&a[1..]) {
                 Some(s) => s,
-                None => return printf!("kill: {}: неизвестный сигнал\n", &a[1..]),
+                None => return tr!(printf, "kill: {}: unknown signal\n", "kill: {}: неизвестный сигнал\n", &a[1..]),
             };
             rest = &args[1..];
         }
@@ -356,9 +515,18 @@ fn kill(args: &[&str]) {
     }
     for p in rest {
         let Ok(pid) = p.parse::<i32>() else {
-            printf!("kill: {}: не число\n", p);
+            tr!(printf, "kill: {}: expected a number\n", "kill: {}: не число\n", p);
             continue;
         };
+        let me = crate::kern::kern_prot::curuid();
+        let allowed = with_kernel(|k| match k.pfind(pid as u16) {
+            Some(i) => me == 0 || (!k.procs[i].is_system() && k.procs[i].uid == me),
+            None => true,
+        });
+        if !allowed {
+            printf!("kill: {}: Operation not permitted\n", pid);
+            continue;
+        }
         if let Err(e) = with_kernel(|k| k.kill(pid, sig)) {
             printf!("kill: {}: {}\n", pid, strerror(e));
         }
@@ -372,9 +540,10 @@ fn renice(args: &[&str]) {
     ) else {
         return printf!("usage: renice n pid\n");
     };
+    let me = crate::kern::kern_prot::curuid();
     let r = with_kernel(|k| {
         let idx = k.pfind(pid).ok_or(ESRCH)?;
-        if k.procs[idx].is_system() {
+        if k.procs[idx].is_system() || (me != 0 && (k.procs[idx].uid != me || n < k.procs[idx].nice)) {
             return Err(EPERM);
         }
         let old = k.procs[idx].nice;
@@ -501,7 +670,9 @@ fn load(n: usize) {
                 };
                 match with_kernel(|k| kern_exec::slot_finish(k, n, &li)) {
                     Ok(()) => {
-                        crate::kprintf!("slot{}: загружена программа {} ({} Б кода, {} Б данных, {} Б bss)\n", n, name, li.text_len, li.data_len, li.bss_len);
+                        tr!(crate::kprintf,
+                            "slot{}: loaded {} ({} B code, {} B data, {} B bss)\n",
+                            "slot{}: загружена программа {} ({} Б кода, {} Б данных, {} Б bss)\n", n, name, li.text_len, li.data_len, li.bss_len);
                         printf!("OK {} {}\n", n, name);
                         break Ok(());
                     }
@@ -564,12 +735,6 @@ fn spawn_spin(bg: bool) {
         k.spawn_kfunc("spin", spin_main, me)
     });
     finish_spawn(r, bg);
-}
-
-fn ls() {
-    tmpfs::list(|name, len| printf!("{:6} {}\n", len, name));
-    let (u, t, n) = tmpfs::usage();
-    printf!("{} файлов, свободно {} из {} Б\n", n, t - u, t);
 }
 
 fn cat(f: &str) {
@@ -714,15 +879,15 @@ fn rcc(args: &[&str], bg: bool) {
                 break;
             }
             a if src.is_none() && !a.starts_with('-') => src = Some(a),
-            _ => return printf!("usage: rcc файл.c [-o имя] [-r [арг…]]\n"),
+            _ => return tr!(printf, "usage: rcc FILE.c [-o NAME] [-r [ARGS...]]\n", "usage: rcc файл.c [-o имя] [-r [арг…]]\n"),
         }
         i += 1;
     }
-    let Some(src) = src else { return printf!("usage: rcc файл.c [-o имя] [-r [арг…]]\n") };
+    let Some(src) = src else { return tr!(printf, "usage: rcc FILE.c [-o NAME] [-r [ARGS...]]\n", "usage: rcc файл.c [-o имя] [-r [арг…]]\n") };
     let stem = src.rsplit_once('.').map(|(a, _)| a).unwrap_or(src);
     let name = name.unwrap_or(stem);
     if name.is_empty() || name.len() > MAXCOMLEN {
-        return printf!("rcc: имя программы: 1..{} символов\n", MAXCOMLEN);
+        return tr!(printf, "rcc: program names must be 1 to {} characters long\n", "rcc: имя программы: 1..{} символов\n", MAXCOMLEN);
     }
     let me = with_kernel(|k| k.cur().pid);
     let (pid, slot) = match rcc_drv::start(src, name, me) {
@@ -748,7 +913,8 @@ fn rcc(args: &[&str], bg: bool) {
     }
     let ok = match rcc_drv::take_result() {
         JobResult::Ok(o, ms) => {
-            printf!(
+            tr!(printf,
+                "rcc: {} -> {} (slot {}): {} B code, {} B data, functions: {}, {} ms\n",
                 "rcc: {} -> {} (слот {}): код {} Б, данные {} Б, функций {}, {} мс\n",
                 src,
                 name,
@@ -763,9 +929,9 @@ fn rcc(args: &[&str], bg: bool) {
         JobResult::Compile(e) => {
             let d = e.detail();
             if d.is_empty() {
-                printf!("{}:{}:{}: ошибка: {}\n", src, e.line, e.col, e.msg);
+                tr!(printf, "{}:{}:{}: error: {}\n", "{}:{}:{}: ошибка: {}\n", src, e.line, e.col, e.msg);
             } else {
-                printf!("{}:{}:{}: ошибка: {} [{}]\n", src, e.line, e.col, e.msg, d);
+                tr!(printf, "{}:{}:{}: error: {} [{}]\n", "{}:{}:{}: ошибка: {} [{}]\n", src, e.line, e.col, e.msg, d);
             }
             print_src_line(src, e.line, e.col);
             false
@@ -775,7 +941,7 @@ fn rcc(args: &[&str], bg: bool) {
             false
         }
         JobResult::None => {
-            printf!("rcc: компилятор завершился аварийно\n");
+            tr!(printf, "rcc: compiler terminated unexpectedly\n", "rcc: компилятор завершился аварийно\n");
             false
         }
     };
@@ -821,6 +987,7 @@ fn finish_spawn(r: Result<u16, i32>, bg: bool) {
     if st > 128 {
         printf!("{}: {}\n", pid, signame(st - 128));
     }
+    if tty::remote() && crate::kern::sshd::single_command() { kern_exit::exit(st); }
     printf!("[exit {}]\n", st);
 }
 
@@ -845,7 +1012,9 @@ fn rctl(args: &[&str]) {
                     printf!("process:{}:cputime:sigxcpu={}\n", pid, l);
                 }
             }
-            printf!("(жёстко: kern.maxproc={}, стек {} Б, слот {}+{} Б)\n", MAXPROC, USTACK_SIZE, SLOT_TEXT, SLOT_DATA);
+            tr!(printf,
+                "(hard limits: kern.maxproc={}, stack {} B, slot {}+{} B)\n",
+                "(жёстко: kern.maxproc={}, стек {} Б, слот {}+{} Б)\n", MAXPROC, USTACK_SIZE, SLOT_TEXT, SLOT_DATA);
         }
         ["-a", rule] => {
             if let Err(e) = with_kernel(|k| k.rctl_add(rule)) {
@@ -871,12 +1040,15 @@ fn vmstat() {
     });
     let secs = (ticks / HZ as u64).max(1);
     printf!(" procs: r={} s={} z={}  (max {})\n", nrun, nsleep, nzomb, MAXPROC);
-    printf!(" cs: {} всего, {}/с   forks: {}\n", nsw, nsw as u64 / secs, forks);
-    printf!(" стеки: свободно {} из {} по {} Б\n", stacks_free, NUSTACK, USTACK_SIZE);
+    tr!(printf, " cs: {} total, {}/s   forks: {}\n", " cs: {} всего, {}/с   forks: {}\n", nsw, nsw as u64 / secs, forks);
+    tr!(printf, " stacks: {} free of {}, {} B each\n", " стеки: свободно {} из {} по {} Б\n", stacks_free, NUSTACK, USTACK_SIZE);
     let busy = with_kernel(|k| k.slots.iter().filter(|s| s.state != SlotState::Free).count());
-    printf!(" слоты: занято {} из {} (код {} Б IRAM, данные {} Б DRAM)\n", busy, NSLOTS, SLOT_TEXT, SLOT_DATA);
+    tr!(printf,
+        " slots: {} of {} used ({} B IRAM code, {} B DRAM data)\n",
+        " слоты: занято {} из {} (код {} Б IRAM, данные {} Б DRAM)\n", busy, NSLOTS, SLOT_TEXT, SLOT_DATA);
     let h = subr_heap::stats();
-    printf!(
+    tr!(printf,
+        " heap: {} B used in {} blocks, {} free (largest {}) of {}, {} allocations, {} failures\n",
         " куча: занято {} Б в {} блоках, свободно {} (крупнейший {}) из {}, выделений {}, отказов {}\n",
         h.used,
         h.blocks,
@@ -887,5 +1059,5 @@ fn vmstat() {
         h.fails
     );
     let (u, t, n) = tmpfs::usage();
-    printf!(" tmpfs: {} файлов, {} из {} Б\n", n, u, t);
+    tr!(printf, " tmpfs: {} files, {} of {} B\n", " tmpfs: {} файлов, {} из {} Б\n", n, u, t);
 }

@@ -94,7 +94,11 @@ isinf`, константы `M_PI M_E M_SQRT2 …`, `abs min max swap`.
 освобождения.
 
 ```sh
-cargo run --example rcch -- run prog.c [арг]   # выполнить
-cargo run --example rcch -- dis prog.c         # дизассемблировать (XTENSA_OBJDUMP)
-cargo run --example rcch -- test tests/c       # регрессионные тесты (*.c → *.out)
+cargo run --features std --example rcch -- run prog.c [арг]   # выполнить
+cargo run --features std --example rcch -- dis prog.c         # дизассемблировать (XTENSA_OBJDUMP)
+cargo run --features std --example rcch -- test tests/c       # регрессионные тесты (*.c → *.out)
 ```
+
+Для проверки русской диагностики добавьте `MDAT_LANG=ru` перед командой.
+В этом режиме тест использует `NN_name.ru.out`, если такой файл есть,
+иначе берёт общий эталон `NN_name.out`.

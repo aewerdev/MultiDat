@@ -4,6 +4,7 @@
 //! async-channel, который читает главный цикл GTK. Пока команд нет, всё,
 //! что печатает плата, уходит в консоль как есть.
 
+use mdat_lang::tr;
 use mdat::board::Board;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -77,7 +78,7 @@ pub fn spawn(rx: Receiver<Cmd>, tx: async_channel::Sender<Ev>) {
             let mut w = W { rx, tx, board: None, port: String::new(), pending: vec![], line: String::new(), busy: false };
             w.main_loop();
         })
-        .expect("поток платы");
+        .expect(tr!("board thread", "поток платы"));
 }
 
 impl W {
@@ -121,7 +122,7 @@ impl W {
     fn lost(&mut self, why: String) {
         self.board = None;
         self.set_busy(false);
-        self.send(Ev::Disconnected(Some(format!("связь потеряна: {why}"))));
+        self.send(Ev::Disconnected(Some(tr!(format, "connection lost: {why}", "связь потеряна: {why}"))));
     }
 
     fn set_busy(&mut self, b: bool) {
@@ -175,7 +176,7 @@ impl W {
             Cmd::Flash { port, elf } => self.flash(port, elf),
             c => {
                 let Some(b) = self.board.as_mut() else {
-                    self.send(Ev::Toast("Плата не подключена".into()));
+                    self.send(Ev::Toast(tr!("Board Disconnected", "Плата не подключена").into()));
                     return;
                 };
                 let tx = self.tx.clone();
@@ -203,11 +204,13 @@ impl W {
                         }
                         Cmd::Put { name, bytes } => {
                             b.put(&name, &bytes)?;
-                            let _ = tx.send_blocking(Ev::Toast(format!("{name} → плата ({} Б)", bytes.len())));
+                            let _ = tx.send_blocking(Ev::Toast(tr!(format, "{name} → board ({} B)", "{name} → плата ({} Б)", bytes.len())));
                         }
                         Cmd::RunSource { file, prog, src, args } => {
                             if busy {
-                                anyhow::bail!("на плате уже работает программа (нажмите «Стоп»)");
+                                tr!(anyhow::bail,
+                                    "a program is running on the board. Click Stop first.",
+                                    "на плате уже работает программа (нажмите «Стоп»)");
                             }
                             b.put(&file, &src)?;
                             let mut cmd = format!("rcc {file} -o {prog} -r");
@@ -255,7 +258,7 @@ impl W {
                         self.board = Some(b);
                         self.port = port.clone();
                         self.send(Ev::Connected(port));
-                        self.send(Ev::Toast(format!("Порт открыт, но MultiDat не ответил: {e:#}")));
+                        self.send(Ev::Toast(tr!(format, "Port opened, but MultiDat did not respond: {e:#}", "Порт открыт, но MultiDat не ответил: {e:#}")));
                     }
                 }
             }
@@ -291,7 +294,9 @@ impl W {
                 ch.wait().map(|s| s.success()).unwrap_or(false)
             }
             Err(e) => {
-                self.send(Ev::Output(format!("не удалось запустить espflash: {e} (cargo install espflash)\n")));
+                self.send(Ev::Output(tr!(format,
+                    "could not start espflash: {e} (cargo install espflash)\n",
+                    "не удалось запустить espflash: {e} (cargo install espflash)\n")));
                 false
             }
         };

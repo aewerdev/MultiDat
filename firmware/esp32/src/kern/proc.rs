@@ -69,6 +69,8 @@ pub struct Proc {
     pub stack_base: usize,
     pub stack_size: usize,
     pub ustack: Option<u8>,
+    pub stack_count: u8,
+    pub remote: bool,
 
     // Образ.
     pub slot: Option<u8>,
@@ -76,6 +78,13 @@ pub struct Proc {
     pub args_len: usize,
     /// Лимит процессорного времени, с (RLIMIT_CPU). 0 — без лимита.
     pub cpulimit: u32,
+
+    // Поток ядра (`kthread`): функция, аргумент и стек из общей кучи ядра.
+    pub kentry: usize,
+    pub karg: usize,
+    pub kstack_heap: bool,
+    /// Семафор потока для esp-radio (`thread_semaphore`), 0 — не создан.
+    pub tsem: usize,
 }
 
 impl Proc {
@@ -107,10 +116,16 @@ impl Proc {
         stack_base: 0,
         stack_size: 0,
         ustack: None,
+        stack_count: 1,
+        remote: false,
         slot: None,
         args: [0; MAXARGS],
         args_len: 0,
         cpulimit: 0,
+        kentry: 0,
+        karg: 0,
+        kstack_heap: false,
+        tsem: 0,
     };
 
     pub fn is_system(&self) -> bool {

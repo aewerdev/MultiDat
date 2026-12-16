@@ -129,9 +129,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossterm",
+ "mdat-lang",
  "object",
  "serialport",
 ]
+
+[[package]]
+name = "mdat-lang"
+version = "0.1.0"
 
 [[package]]
 name = "memchr"

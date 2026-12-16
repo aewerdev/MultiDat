@@ -596,9 +596,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossterm",
+ "mdat-lang",
  "object",
  "serialport",
 ]
+
+[[package]]
+name = "mdat-lang"
+version = "0.1.0"
 
 [[package]]
 name = "mdat-studio"
@@ -609,6 +614,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "mdat",
+ "mdat-lang",
  "rcc",
  "sourceview5",
 ]
@@ -756,6 +762,7 @@ name = "rcc"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "mdat-lang",
 ]
 
 [[package]]

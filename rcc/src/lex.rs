@@ -44,6 +44,7 @@ impl Tok {
     pub const EOF: Tok = Tok { t: T::Eof, start: 0, len: 0, line: 0, col: 0, v: 0 };
 }
 
+use mdat_lang::tr;
 const KEYWORDS: &[(&str, K)] = &[
     ("int", K::Int), ("char", K::Char), ("bool", K::Bool), ("float", K::Float), ("double", K::Double),
     ("void", K::Void), ("string", K::String), ("vector", K::Vector), ("if", K::If), ("else", K::Else),
@@ -63,6 +64,8 @@ pub struct Lexer {
     pub bol: bool,
     defs: [(u32, u32, Tok); MAXDEF],
     ndefs: usize,
+    /// Встретился `#include <mtools.h>`: доступны функции платы.
+    pub mtools: bool,
 }
 
 pub type LexErr = (&'static str, u32, u32);
@@ -76,7 +79,7 @@ fn is_id(c: u8) -> bool {
 
 impl Lexer {
     pub const fn new() -> Self {
-        Lexer { pos: 0, line: 1, lstart: 0, bol: true, defs: [(0, 0, Tok::EOF); MAXDEF], ndefs: 0 }
+        Lexer { pos: 0, line: 1, lstart: 0, bol: true, defs: [(0, 0, Tok::EOF); MAXDEF], ndefs: 0, mtools: false }
     }
 
     fn err(&self, msg: &'static str) -> LexErr {
@@ -103,7 +106,7 @@ impl Lexer {
                     self.pos += 2;
                     loop {
                         if self.pos + 1 >= s.len() {
-                            return Err(self.err("незакрытый комментарий /*"));
+                            return Err(self.err(tr!("unterminated /* comment", "незакрытый комментарий /*")));
                         }
                         if s[self.pos] == b'*' && s[self.pos + 1] == b'/' {
                             self.pos += 2;
@@ -138,8 +141,12 @@ impl Lexer {
         let w = self.word(s);
         match w {
             b"include" | b"pragma" => {
+                let st = self.pos;
                 while self.pos < s.len() && s[self.pos] != b'\n' {
                     self.pos += 1;
+                }
+                if w == b"include" && s[st..self.pos].windows(8).any(|x| x == b"mtools.h") {
+                    self.mtools = true;
                 }
                 Ok(())
             }
@@ -150,11 +157,11 @@ impl Lexer {
                 let st = self.pos as u32;
                 let name = self.word(s);
                 if name.is_empty() {
-                    return Err(self.err("#define: нужно имя"));
+                    return Err(self.err(tr!("#define requires a name", "#define: нужно имя")));
                 }
                 let nl = name.len() as u32;
                 if s.get(self.pos) == Some(&b'(') {
-                    return Err(self.err("#define с параметрами не поддерживается"));
+                    return Err(self.err(tr!("#define with parameters is unsupported", "#define с параметрами не поддерживается")));
                 }
                 self.bol = false;
                 let mut neg = false;
@@ -175,17 +182,17 @@ impl Lexer {
                         }
                     }
                     T::Str if !neg => {}
-                    _ => return Err((("#define: значение должно быть числом или строкой"), t.line, t.col)),
+                    _ => return Err(((tr!("#define requires a numeric or string value", "#define: значение должно быть числом или строкой")), t.line, t.col)),
                 }
                 if self.ndefs == MAXDEF {
-                    return Err(self.err("слишком много #define"));
+                    return Err(self.err(tr!("too many #define directives", "слишком много #define")));
                 }
                 self.defs[self.ndefs] = (st, nl, t);
                 self.ndefs += 1;
                 self.bol = true;
                 Ok(())
             }
-            _ => Err(self.err("директива препроцессора не поддерживается (есть #include и #define)")),
+            _ => Err(self.err(tr!("unsupported preprocessor directive (use #include or #define)", "директива препроцессора не поддерживается (есть #include и #define)"))),
         }
     }
 
@@ -226,7 +233,7 @@ impl Lexer {
             self.pos += 1;
             let v = self.char_in_lit(s, b'\'')?;
             if s.get(self.pos) != Some(&b'\'') {
-                return Err(self.err("символьный литерал: нужна закрывающая '"));
+                return Err(self.err(tr!("expected closing quote ' in character literal", "символьный литерал: нужна закрывающая '")));
             }
             self.pos += 1;
             return Ok(mk(T::Chr, self.pos - start, v as i32, self.line));
@@ -235,7 +242,7 @@ impl Lexer {
             self.pos += 1;
             loop {
                 match s.get(self.pos) {
-                    None | Some(b'\n') => return Err(self.err("незакрытая строка")),
+                    None | Some(b'\n') => return Err(self.err(tr!("unterminated string", "незакрытая строка"))),
                     Some(b'"') => break,
                     Some(b'\\') => self.pos += 2,
                     _ => self.pos += 1,
@@ -292,7 +299,7 @@ impl Lexer {
             (b'=', _, _) => (P::Assign, 1),
             (b'<', _, _) => (P::Lt, 1),
             (b'>', _, _) => (P::Gt, 1),
-            _ => return Err(self.err("неожиданный символ")),
+            _ => return Err(self.err(tr!("unexpected character", "неожиданный символ"))),
         };
         self.pos += l;
         Ok(mk(T::P(p), l, 0, self.line))
@@ -300,15 +307,15 @@ impl Lexer {
 
     /// Один символ внутри литерала (с экранированием).
     fn char_in_lit(&mut self, s: &[u8], quote: u8) -> Result<u8, LexErr> {
-        let Some(&c) = s.get(self.pos) else { return Err(self.err("незакрытый литерал")) };
+        let Some(&c) = s.get(self.pos) else { return Err(self.err(tr!("unterminated literal", "незакрытый литерал"))) };
         if c == quote || c == b'\n' {
-            return Err(self.err("пустой символьный литерал"));
+            return Err(self.err(tr!("empty character literal", "пустой символьный литерал")));
         }
         if c != b'\\' {
             self.pos += 1;
             return Ok(c);
         }
-        let (v, adv) = unescape(&s[self.pos..]).ok_or(self.err("неизвестная escape-последовательность"))?;
+        let (v, adv) = unescape(&s[self.pos..]).ok_or(self.err(tr!("unknown escape sequence", "неизвестная escape-последовательность")))?;
         self.pos += adv;
         Ok(v)
     }
@@ -326,7 +333,7 @@ impl Lexer {
                 n += 1;
             }
             if n == 0 {
-                return Err(self.err("пустое шестнадцатеричное число"));
+                return Err(self.err(tr!("empty hexadecimal number", "пустое шестнадцатеричное число")));
             }
             self.suffix(s);
             return Ok(mk(T::Int, self.pos - start, v as i32));
@@ -356,15 +363,15 @@ impl Lexer {
             self.pos += 1;
         }
         if is_float {
-            let f: f32 = body.parse().map_err(|_| self.err("плохое число с точкой"))?;
+            let f: f32 = body.parse().map_err(|_| self.err(tr!("invalid floating-point number", "плохое число с точкой")))?;
             return Ok(mk(T::Flt, self.pos - start, f.to_bits() as i32));
         }
         // Восьмеричные (010) — как в C.
         let (digits, radix) = if body.len() > 1 && body.starts_with('0') { (&body[1..], 8) } else { (body, 10) };
         let mut v: u32 = 0;
         for ch in digits.chars() {
-            let d = ch.to_digit(radix).ok_or(self.err("плохая цифра в числе"))?;
-            v = v.checked_mul(radix).and_then(|x| x.checked_add(d)).ok_or(self.err("число не помещается в 32 бита"))?;
+            let d = ch.to_digit(radix).ok_or(self.err(tr!("invalid digit in number", "плохая цифра в числе")))?;
+            v = v.checked_mul(radix).and_then(|x| x.checked_add(d)).ok_or(self.err(tr!("number exceeds 32 bits", "число не помещается в 32 бита")))?;
         }
         self.suffix(s);
         Ok(mk(T::Int, self.pos - start, v as i32))

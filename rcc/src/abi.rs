@@ -115,9 +115,67 @@ pub enum Rt {
     Args,
     /// memzero(ptr, len)
     Memzero,
+    /// hw(a, b, op, owned) — функции `<mtools.h>` (см. [`hw`]): a, b — числа
+    /// или string; owned: bit0 — освободить a, bit1 — b.
+    Hw,
 }
 
-pub const RT_COUNT: usize = Rt::Memzero as usize + 1;
+pub const RT_COUNT: usize = Rt::Hw as usize + 1;
+
+/// Функции `<mtools.h>`: (имя, op, аргументы, результат).
+/// Аргументы: b'i' — int, b's' — string. Результат: b'v' — нет, b'i', b's'.
+pub mod hw {
+    pub const PIN_MODE: i32 = 0;
+    pub const DWRITE: i32 = 1;
+    pub const DREAD: i32 = 2;
+    pub const WIFI_CONNECTED: i32 = 10;
+    pub const WIFI_SSID: i32 = 11;
+    pub const WIFI_IP: i32 = 12;
+    pub const WIFI_RSSI: i32 = 13;
+    pub const WIFI_MAC: i32 = 14;
+    pub const TCP_LISTEN: i32 = 20;
+    pub const TCP_ACCEPT: i32 = 21;
+    pub const TCP_CONNECT: i32 = 22;
+    pub const TCP_SEND: i32 = 23;
+    pub const TCP_RECV: i32 = 24;
+    pub const TCP_PEER: i32 = 25;
+    pub const TCP_CLOSE: i32 = 26;
+    pub const HOSTNAME: i32 = 30;
+    pub const UPTIME: i32 = 31;
+
+    pub const FUNCS: &[(&str, i32, &[u8], u8)] = &[
+        ("pinMode", PIN_MODE, b"ii", b'v'),
+        ("digitalWrite", DWRITE, b"ii", b'v'),
+        ("digitalRead", DREAD, b"i", b'i'),
+        ("wifiConnected", WIFI_CONNECTED, b"", b'i'),
+        ("wifiSSID", WIFI_SSID, b"", b's'),
+        ("wifiIP", WIFI_IP, b"", b's'),
+        ("wifiRSSI", WIFI_RSSI, b"", b'i'),
+        ("wifiMAC", WIFI_MAC, b"", b's'),
+        ("tcpListen", TCP_LISTEN, b"i", b'i'),
+        ("tcpAccept", TCP_ACCEPT, b"i", b'i'),
+        ("tcpConnect", TCP_CONNECT, b"si", b'i'),
+        ("tcpSend", TCP_SEND, b"is", b'i'),
+        ("tcpRecv", TCP_RECV, b"i", b's'),
+        ("tcpPeer", TCP_PEER, b"i", b's'),
+        ("tcpClose", TCP_CLOSE, b"i", b'v'),
+        ("hostname", HOSTNAME, b"", b's'),
+        ("uptime", UPTIME, b"", b'i'),
+    ];
+
+    pub const CONSTS: &[(&str, i32)] = &[
+        ("INPUT", 0),
+        ("OUTPUT", 1),
+        ("INPUT_PULLUP", 2),
+        ("INPUT_PULLDOWN", 3),
+        ("LOW", 0),
+        ("HIGH", 1),
+        ("LED_BUILTIN", 2),
+    ];
+
+    /// Наибольший объём строки, который отдаёт среда за раз (tcpRecv и т. п.).
+    pub const STR_MAX: usize = 512;
+}
 
 /// Коды ошибок времени выполнения (`Rt::Fail`).
 pub mod err {

@@ -1,5 +1,5 @@
 #include <cmath>
-// Таблица функций и численное интегрирование.
+// Function values and numerical integration.
 float f(float x) { return sin(x) * exp(-x / 4); }
 
 int main() {
@@ -10,6 +10,6 @@ int main() {
     int n = 1000;
     float a = 0, b = M_PI, h = (b - a) / n, s = 0;
     for (int i = 0; i < n; i++) s += f(a + (i + 0.5) * h) * h;
-    printf("∫ sin(x)·e^(-x/4) dx на [0, π] ≈ %.5f\n", s);
+    printf("∫ sin(x)·e^(-x/4) dx over [0, π] ≈ %.5f\n", s);
     return 0;
 }

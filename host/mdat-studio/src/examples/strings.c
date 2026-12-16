@@ -1,4 +1,4 @@
-// string и vector<string>: разбор строки на слова, сортировка.
+// Split a string into words and sort them with vector<string>.
 vector<string> split(string s) {
     vector<string> words;
     string cur;
@@ -15,11 +15,11 @@ vector<string> split(string s) {
 }
 
 int main() {
-    vector<string> w = split("кошка ёж  арбуз банан яблоко");
+    vector<string> w = split("cat hedgehog  watermelon banana apple");
     sort(w);
     for (int i = 0; i < w.size(); i++) cout << i + 1 << ". " << w[i] << endl;
     string joined;
     for (int i = 0; i < w.size(); i++) joined += (i ? "," : "") + w[i];
-    cout << joined << " (" << joined.length() << " байт)" << endl;
+    cout << joined << " (" << joined.length() << " bytes)" << endl;
     return 0;
 }

@@ -11,6 +11,7 @@
 //!
 //! Дескриптор 0 — «пусто» (после перемещения `return s;`): free(0) ничего не делает.
 
+use mdat_lang::tr;
 use crate::abi::{err, fop, kind, spec, Rt, RT_COUNT};
 
 pub trait Env {
@@ -34,6 +35,13 @@ pub trait Env {
     fn rng(&mut self) -> &mut u32;
     /// Аргументы командной строки; возвращает длину.
     fn args(&mut self, buf: &mut [u8]) -> usize;
+
+    /// Функция `<mtools.h>` (`abi::hw`). `s` — строковый аргумент (если есть),
+    /// `out` — буфер строкового результата. Результат: число, длина строки
+    /// в `out` или -errno. По умолчанию — «нет такой функции» (-ENOSYS).
+    fn hw(&mut self, _op: i32, _a: i32, _b: i32, _s: &[u8], _out: &mut [u8]) -> i32 {
+        -78
+    }
 
     fn copy(&mut self, dst: u32, src: u32, n: u32) {
         if dst <= src {
@@ -467,6 +475,7 @@ pub fn call<E: Env>(e: &mut E, f: u8, a: [u32; 6]) -> u32 {
             let n = e.args(&mut b);
             s_from_bytes(e, &b[..n])
         }
+        Rt::Hw => hw_call(e, a[0], a[1], i(2), a[3]),
         Rt::Memzero => {
             let (p, n) = (a[0], a[1]);
             let mut k = 0;
@@ -546,6 +555,59 @@ fn s_to_buf<E: Env>(e: &mut E, s: u32, out: &mut [u8]) -> usize {
         *o = e.r8(b + k as u32);
     }
     n
+}
+
+/// `Rt::Hw`: разобрать аргументы по таблице `abi::hw::FUNCS`, вызвать среду.
+fn hw_call<E: Env>(e: &mut E, a: u32, b: u32, op: i32, owned: u32) -> u32 {
+    use crate::abi::hw;
+    let Some(&(_, _, args, ret)) = hw::FUNCS.iter().find(|f| f.1 == op) else {
+        e.fail(err::ARG, 0, op, 0);
+    };
+    let mut out = [0u8; hw::STR_MAX];
+    let r = match args {
+        // (int, string): tcpSend — строку отдаём кусками без ограничения длины.
+        b"is" => {
+            let n = e.r32(b);
+            let p = buf(e, b);
+            let mut done = 0u32;
+            let mut r = 0;
+            let mut chunk = [0u8; 256];
+            while done < n {
+                let k = (n - done).min(256);
+                for j in 0..k {
+                    chunk[j as usize] = e.r8(p + done + j);
+                }
+                r = e.hw(op, a as i32, 0, &chunk[..k as usize], &mut out);
+                if r < 0 {
+                    break;
+                }
+                done += k;
+            }
+            if r >= 0 {
+                r = done as i32;
+            }
+            r
+        }
+        // (string, int): tcpConnect(host, port).
+        b"si" => {
+            let mut sb = [0u8; 128];
+            let k = s_to_buf(e, a, &mut sb);
+            e.hw(op, 0, b as i32, &sb[..k], &mut out)
+        }
+        _ => e.hw(op, a as i32, b as i32, &[], &mut out),
+    };
+    if owned & 1 != 0 {
+        s_free(e, a);
+    }
+    if owned & 2 != 0 {
+        s_free(e, b);
+    }
+    if ret == b's' {
+        let n = (r.max(0) as usize).min(out.len());
+        s_from_bytes(e, &out[..n])
+    } else {
+        r as u32
+    }
 }
 
 fn s_free<E: Env>(e: &mut E, h: u32) {
@@ -1232,13 +1294,13 @@ fn math(x: f32, y: f32, id: i32) -> u32 {
 /// Текст ошибки выполнения.
 pub fn err_text(code: i32) -> &'static str {
     match code {
-        err::INDEX => "индекс вне границ",
-        err::DIV0 => "деление на ноль",
-        err::STACK => "переполнение стека (слишком глубокая рекурсия?)",
-        err::NOMEM => "не хватает памяти",
-        err::EMPTY => "контейнер пуст",
-        err::CONV => "строка не является числом",
-        err::ARG => "неверный аргумент",
-        _ => "ошибка выполнения",
+        err::INDEX => tr!("index out of bounds", "индекс вне границ"),
+        err::DIV0 => tr!("division by zero", "деление на ноль"),
+        err::STACK => tr!("stack overflow (recursion too deep?)", "переполнение стека (слишком глубокая рекурсия?)"),
+        err::NOMEM => tr!("out of memory", "не хватает памяти"),
+        err::EMPTY => tr!("empty container", "контейнер пуст"),
+        err::CONV => tr!("string is not a number", "строка не является числом"),
+        err::ARG => tr!("invalid argument", "неверный аргумент"),
+        _ => tr!("runtime error", "ошибка выполнения"),
     }
 }

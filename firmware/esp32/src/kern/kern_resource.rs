@@ -8,6 +8,7 @@
 //!   rctl -a user:0:memoryuse:deny=16384
 //!   rctl -a process:<pid>:cputime:sigxcpu=10
 
+use mdat_lang::tr;
 use super::param::*;
 use super::proc::Kernel;
 use mdat_abi::errno::{EINVAL, ESRCH};
@@ -70,7 +71,7 @@ impl Kernel {
                 continue;
             }
             if p.cpulimit != 0 && !p.is_system() && p.rtime / HZ as u64 >= p.cpulimit as u64 && p.siglist == 0 {
-                crate::kprintf!("pid {} ({}): превышен лимит cputime={} с\n", p.pid, p.comm.as_str(), p.cpulimit);
+                tr!(crate::kprintf, "pid {} ({}): CPU time limit of {} s exceeded\n", "pid {} ({}): превышен лимит cputime={} с\n", p.pid, p.comm.as_str(), p.cpulimit);
                 self.psignal(idx, mdat_abi::sig::SIGXCPU);
             }
         }

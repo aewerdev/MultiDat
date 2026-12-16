@@ -1,8 +1,8 @@
-// Привет из RCC: компилируется прямо на ESP32.
+// RCC can compile this program directly on the ESP32.
 int main() {
-    printf("Привет, MultiDat! pid=%d\n", getpid());
+    printf("Hello, MultiDat! pid=%d\n", getpid());
     for (int i = 1; i <= 5; i++) {
-        printf("%d в квадрате = %d\n", i, i * i);
+        printf("%d squared = %d\n", i, i * i);
     }
     return 0;
 }

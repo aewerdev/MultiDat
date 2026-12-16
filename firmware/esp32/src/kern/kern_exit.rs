@@ -44,7 +44,7 @@ impl Kernel {
         if self.procs.iter().any(|p| p.stat == Stat::Zomb && p.ppid == 1) {
             self.wakeup(chan_proc(1));
         }
-        tty::with_tty(|t| {
+        tty::with_device(self.procs[idx].remote, |t| {
             if t.fg_pid == pid {
                 t.fg_pid = 0;
             }
@@ -56,10 +56,17 @@ impl Kernel {
 
     /// Освободить ресурсы зомби (`proc_reap`).
     pub fn reap(&mut self, idx: usize) -> (u16, i32) {
+        self.kthread_free_stack(idx);
         let p = &mut self.procs[idx];
         let r = (p.pid, p.xstat);
         if let Some(s) = p.ustack.take() {
-            self.ustack_used[s as usize] = false;
+            let first = s as usize;
+            if p.remote || p.stack_count > 1 {
+                // После wait стек уже не активен. Не оставлять ключи и ввод в пуле.
+                use zeroize::Zeroize;
+                unsafe { core::slice::from_raw_parts_mut(p.stack_base as *mut u8, p.stack_size) }.zeroize();
+            }
+            self.ustack_used[first..first + p.stack_count as usize].fill(false);
         }
         *p = Proc::EMPTY;
         r

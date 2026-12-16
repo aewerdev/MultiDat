@@ -152,6 +152,8 @@ pub fn start(src: &str, name: &str, ppid: u16) -> Result<(u16, usize), i32> {
         let base = (&raw mut STACK) as usize;
         with_kernel(|k| {
             let idx = k.proc_create("rcc", rcc_main, (base, RCC_STACK_SIZE), ppid, 0, PUSER, None)?;
+            // Компилятор читает исходник с правами вызвавшего.
+            k.procs[idx].uid = k.cur().uid;
             k.setrunnable(idx);
             Ok((k.procs[idx].pid, n))
         })

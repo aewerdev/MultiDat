@@ -238,6 +238,23 @@ impl Kernel {
         Some((i as u8, (&raw mut USTACKS) as usize + i * USTACK_SIZE))
     }
 
+    /// Системный процесс с несколькими смежными блоками из пула стеков.
+    /// Резервируем с конца, обычные процессы занимают блоки с начала.
+    pub fn pooled_task(&mut self, name: &str, entry: extern "C" fn(u32) -> !,
+        parent: u16, blocks: usize) -> Result<usize, i32> {
+        let first = self.ustack_used.windows(blocks).rposition(|w| !w.contains(&true)).ok_or(ENOMEM)?;
+        let base = (&raw mut USTACKS) as usize + first * USTACK_SIZE;
+        let size = blocks * USTACK_SIZE;
+        // SAFETY: весь диапазон свободен, Giant удерживается до setrunnable.
+        unsafe { core::ptr::write_bytes(base as *mut u8, 0, size) };
+        let i = self.proc_create(name, entry, (base, size), parent, P_SYSTEM, PRI_SH, None)?;
+        self.ustack_used[first..first + blocks].fill(true);
+        self.procs[i].ustack = Some(first as u8);
+        self.procs[i].stack_count = blocks as u8;
+        self.setrunnable(i);
+        Ok(i)
+    }
+
     /// `fork1` + `cpu_fork` (без копирования адресного пространства: его нет —
     /// новый процесс сразу начинает с `entry(arg)` на собственном стеке).
     pub fn proc_create(
@@ -287,7 +304,8 @@ impl Kernel {
     /// Пользовательский процесс из пула стеков с проверкой лимитов
     /// (`kern.maxproc`, `maxprocperuid`, rctl).
     fn uproc_create(&mut self, name: &str, entry: extern "C" fn(u32) -> !, ppid: u16) -> Result<usize, i32> {
-        let uid = 0;
+        // Процесс наследует uid создателя (как fork).
+        let uid = self.cur().uid;
         if self.nprocs() >= MAXPROC {
             return Err(EAGAIN);
         }
@@ -297,7 +315,9 @@ impl Kernel {
         let (si, base) = self.ustack_alloc().ok_or(ENOMEM)?;
         match self.proc_create(name, entry, (base, USTACK_SIZE), ppid, 0, PUSER, None) {
             Ok(idx) => {
+                let remote = self.cur().remote;
                 let p = &mut self.procs[idx];
+                p.remote = remote;
                 p.ustack = Some(si);
                 p.uid = uid;
                 p.cpulimit = self.rctl.cputime;

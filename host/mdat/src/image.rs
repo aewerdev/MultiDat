@@ -1,5 +1,6 @@
 //! Образ программы для слота: машинный код, данные, размер bss, точка входа.
 
+use mdat_lang::tr;
 use crate::board::Slot;
 use anyhow::{bail, Context, Result};
 use object::{Object, ObjectSection, SectionFlags, SectionKind};
@@ -17,8 +18,8 @@ pub struct Image {
 
 impl Image {
     pub fn from_elf(path: &Path, slot: &Slot) -> Result<Self> {
-        let bytes = std::fs::read(path).with_context(|| format!("нет файла {}", path.display()))?;
-        let elf = object::File::parse(&*bytes).context("не ELF")?;
+        let bytes = std::fs::read(path).with_context(|| tr!(format, "file not found: {}", "нет файла {}", path.display()))?;
+        let elf = object::File::parse(&*bytes).context(tr!("not an ELF file", "не ELF"))?;
         let in_text = |a: u64| a >= slot.text_base as u64 && a < (slot.text_base + slot.text_len) as u64;
         let in_data = |a: u64| a >= slot.data_base as u64 && a < (slot.data_base + slot.data_len) as u64;
 
@@ -37,7 +38,7 @@ impl Image {
             let name = sec.name().unwrap_or("?").to_string();
             let (buf, base) = if in_text(addr) {
                 if nobits {
-                    bail!("секция {name}: NOBITS в области кода");
+                    tr!(bail, "section {name}: NOBITS in code region", "секция {name}: NOBITS в области кода");
                 }
                 (&mut text, slot.text_base as u64)
             } else if in_data(addr) {
@@ -47,7 +48,9 @@ impl Image {
                 }
                 (&mut data, slot.data_base as u64)
             } else {
-                bail!("секция {name} по адресу 0x{addr:x} вне слота — программа собрана не под этот слот");
+                tr!(bail,
+                    "section {name} at 0x{addr:x} is outside the slot. Rebuild the program for this slot.",
+                    "секция {name} по адресу 0x{addr:x} вне слота — программа собрана не под этот слот");
             };
             let file = sec.data()?;
             let off = (addr - base) as usize;
@@ -64,10 +67,11 @@ impl Image {
         }
         let entry = elf.entry() as u32;
         if !in_text(entry as u64) {
-            bail!("точка входа 0x{entry:x} вне кода слота");
+            tr!(bail, "entry point 0x{entry:x} is outside the slot code region", "точка входа 0x{entry:x} вне кода слота");
         }
         if text.len() > slot.text_len as usize || data_mem_end > slot.data_len as u64 {
-            bail!(
+            tr!(bail,
+                "program exceeds slot capacity: {} of {} B code, {} of {} B data",
                 "программа не помещается в слот: код {} из {} Б, данные {} из {} Б",
                 text.len(),
                 slot.text_len,
@@ -81,7 +85,8 @@ impl Image {
     }
 
     pub fn summary(&self) -> String {
-        format!(
+        tr!(format,
+            "{}: {} B code, {} B data, {} B bss, entry 0x{:08x}",
             "{}: код {} Б, данные {} Б, bss {} Б, вход 0x{:08x}",
             self.name,
             self.text.len(),

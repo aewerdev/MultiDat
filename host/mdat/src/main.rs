@@ -3,6 +3,7 @@
 //! Собирает программы под слот памяти платы (связывание при установке),
 //! загружает их по USB-Serial, запускает и подключает консоль.
 
+use mdat_lang::tr;
 mod console;
 
 use mdat::{board, compile, image};
@@ -10,12 +11,31 @@ use mdat::{board, compile, image};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "\
+fn usage() -> &'static str {
+    tr!("\
+mdat — MultiDat host tools
+
+Usage:
+  mdat ports                         list serial ports
+  mdat console [-p PORT]             open the board console (Ctrl-] to exit)
+  mdat sh COMMAND [ARGS...]          run a board shell command
+  mdat slots [-p PORT]               list program slots
+  mdat build DIR --slot N [-p PORT]  build a program for slot N
+  mdat run DIR [ARGS...] [-p PORT] [--slot N] [--detach]
+                                     build, upload and run
+  mdat put FILE [NAME] [-p PORT]     upload a file to tmpfs
+  mdat cc FILE.c [ARGS...] [-p PORT] [--detach]
+                                     upload, compile and run with RCC on the board
+  mdat flash [-p PORT] [ELF]         flash MultiDat with espflash
+
+Set MDAT_LANG=ru for Russian messages.
+", "\
 mdat — хост-утилита MultiDat
 
 Использование:
   mdat ports                       список последовательных портов
   mdat console   [-p PORT]         консоль платы (выход: Ctrl-])
+  mdat sh КОМАНДА [АРГ...]         выполнить команду оболочки платы
   mdat slots     [-p PORT]         слоты программ на плате
   mdat build DIR --slot N [-p PORT] собрать программу под слот N
   mdat run   DIR [ARGS...] [-p PORT] [--slot N] [--detach]
@@ -25,7 +45,8 @@ mdat — хост-утилита MultiDat
                                    передать исходник, скомпилировать на плате
                                    компилятором RCC и запустить
   mdat flash [-p PORT] [ELF]       прошить ядро MultiDat (через espflash)
-";
+")
+}
 
 struct Args {
     cmd: String,
@@ -41,8 +62,8 @@ fn parse_args() -> Result<Args> {
     let mut a = Args { cmd, port: None, slot: None, detach: false, positional: vec![] };
     while let Some(s) = it.next() {
         match s.as_str() {
-            "-p" | "--port" => a.port = Some(it.next().context("после -p нужен порт")?),
-            "--slot" => a.slot = Some(it.next().context("после --slot нужен номер")?.parse()?),
+            "-p" | "--port" => a.port = Some(it.next().context(tr!("-p requires a port", "после -p нужен порт"))?),
+            "--slot" => a.slot = Some(it.next().context(tr!("--slot requires a number", "после --slot нужен номер"))?.parse()?),
             "--detach" => a.detach = true,
             _ => a.positional.push(s),
         }
@@ -52,7 +73,7 @@ fn parse_args() -> Result<Args> {
 
 fn main() {
     if let Err(e) = real_main() {
-        eprintln!("mdat: ошибка: {e:#}");
+        tr!(eprintln, "mdat: error: {e:#}", "mdat: ошибка: {e:#}");
         std::process::exit(1);
     }
 }
@@ -73,7 +94,8 @@ fn real_main() -> Result<()> {
         "slots" => {
             let mut b = board::Board::open(a.port.as_deref())?;
             for s in b.slots()? {
-                println!(
+                tr!(println,
+                    "slot {}: {:<5} text 0x{:08x} ({} B)  data 0x{:08x} ({} B)",
                     "слот {}: {:<5} text 0x{:08x} ({} Б)  data 0x{:08x} ({} Б)",
                     s.index, s.state, s.text_base, s.text_len, s.data_base, s.data_len
                 );
@@ -82,9 +104,9 @@ fn real_main() -> Result<()> {
         }
         "build" => {
             let dir = dir_arg(&a)?;
-            let n = a.slot.context("укажите --slot N")?;
+            let n = a.slot.context(tr!("specify --slot N", "укажите --slot N"))?;
             let mut b = board::Board::open(a.port.as_deref())?;
-            let slot = b.slots()?.into_iter().find(|s| s.index == n).context("нет такого слота")?;
+            let slot = b.slots()?.into_iter().find(|s| s.index == n).context(tr!("no such slot", "нет такого слота"))?;
             let elf = compile::build(&dir, &slot)?;
             let img = image::Image::from_elf(&elf, &slot)?;
             println!("{}", img.summary());
@@ -95,14 +117,14 @@ fn real_main() -> Result<()> {
             let mut b = board::Board::open(a.port.as_deref())?;
             let slots = b.slots()?;
             let slot = match a.slot {
-                Some(n) => slots.into_iter().find(|s| s.index == n).context("нет такого слота")?,
+                Some(n) => slots.into_iter().find(|s| s.index == n).context(tr!("no such slot", "нет такого слота"))?,
                 None => pick_slot(slots, &compile::package_name(&dir)?)?,
             };
             let elf = compile::build(&dir, &slot)?;
             let img = image::Image::from_elf(&elf, &slot)?;
             eprintln!("mdat: {}", img.summary());
             b.load(slot.index, &img)?;
-            eprintln!("mdat: загружено в слот {}, запуск…", slot.index);
+            tr!(eprintln, "mdat: uploaded to slot {}, starting…", "mdat: загружено в слот {}, запуск…", slot.index);
             b.exec(slot.index, &a.positional[1..])?;
             if a.detach {
                 return Ok(());
@@ -114,13 +136,13 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         "put" | "cc" => {
-            let file = PathBuf::from(a.positional.first().context("укажите файл")?);
-            let bytes = std::fs::read(&file).with_context(|| format!("не прочитать {}", file.display()))?;
-            let base = file.file_name().and_then(|n| n.to_str()).context("имя файла")?.to_string();
+            let file = PathBuf::from(a.positional.first().context(tr!("specify a file", "укажите файл"))?);
+            let bytes = std::fs::read(&file).with_context(|| tr!(format, "could not read {}", "не прочитать {}", file.display()))?;
+            let base = file.file_name().and_then(|n| n.to_str()).context(tr!("file name", "имя файла"))?.to_string();
             let name = if a.cmd == "put" { a.positional.get(1).cloned().unwrap_or(base) } else { base };
             let mut b = board::Board::open(a.port.as_deref())?;
             b.put(&name, &bytes)?;
-            eprintln!("mdat: {} → tmpfs:{} ({} Б)", file.display(), name, bytes.len());
+            tr!(eprintln, "mdat: {} → tmpfs:{} ({} B)", "mdat: {} → tmpfs:{} ({} Б)", file.display(), name, bytes.len());
             if a.cmd == "put" {
                 return Ok(());
             }
@@ -156,26 +178,26 @@ fn real_main() -> Result<()> {
                 .args(["flash", "--chip", "esp32", "--port", &port])
                 .arg(&elf)
                 .status()
-                .context("не удалось запустить espflash (cargo install espflash)")?;
+                .context(tr!("could not start espflash (cargo install espflash)", "не удалось запустить espflash (cargo install espflash)"))?;
             if !st.success() {
-                bail!("espflash завершился с ошибкой");
+                tr!(bail, "espflash failed", "espflash завершился с ошибкой");
             }
             Ok(())
         }
         _ => {
-            eprint!("{USAGE}");
+            eprint!("{}", usage());
             if a.cmd.is_empty() || a.cmd == "help" || a.cmd == "-h" {
                 Ok(())
             } else {
-                bail!("неизвестная команда «{}»", a.cmd)
+                tr!(bail, "unknown command '{}'", "неизвестная команда «{}»", a.cmd)
             }
         }
     }
 }
 
 fn dir_arg(a: &Args) -> Result<PathBuf> {
-    let d = a.positional.first().context("укажите каталог проекта программы")?;
-    let p = Path::new(d).canonicalize().with_context(|| format!("нет каталога {d}"))?;
+    let d = a.positional.first().context(tr!("specify the program directory", "укажите каталог проекта программы"))?;
+    let p = Path::new(d).canonicalize().with_context(|| tr!(format, "directory not found: {d}", "нет каталога {d}"))?;
     Ok(p)
 }
 
@@ -192,6 +214,6 @@ fn pick_slot(slots: Vec<board::Slot>, name: &str) -> Result<board::Slot> {
     let same = slots.iter().position(|s| s.state != "busy" && s.name.as_deref() == Some(short.as_str()));
     let free = slots.iter().position(|s| s.state == "free");
     let ready = slots.iter().position(|s| s.state == "ready");
-    let i = same.or(free).or(ready).context("все слоты заняты работающими программами (ps, kill)")?;
+    let i = same.or(free).or(ready).context(tr!("all slots are running programs (ps, kill)", "все слоты заняты работающими программами (ps, kill)"))?;
     Ok(slots.into_iter().nth(i).unwrap())
 }

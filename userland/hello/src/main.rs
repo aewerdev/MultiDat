@@ -9,13 +9,14 @@ use mdat_rt::println;
 mdat_rt::entry!(main);
 
 fn main(args: &str) -> i32 {
+    let ru = mdat_rt::sysctl("kern.language", &mut [0; 8]) == Ok("ru");
     let mut buf = [0u8; 64];
     let os = mdat_rt::sysctl("kern.version", &mut buf).unwrap_or("?");
-    println!("Привет из пользовательского процесса!");
-    println!("  pid={} ppid={} uptime={} мс", mdat_rt::getpid(), mdat_rt::getppid(), mdat_rt::uptime_ms());
-    println!("  ядро: {}", os);
+    if ru { println!("Привет из пользовательского процесса!") } else { println!("Hello from a user process!") };
+    if ru { println!("  pid={} ppid={} uptime={} мс", mdat_rt::getpid(), mdat_rt::getppid(), mdat_rt::uptime_ms()) } else { println!("  pid={} ppid={} uptime={} ms", mdat_rt::getpid(), mdat_rt::getppid(), mdat_rt::uptime_ms()) };
+    if ru { println!("  ядро: {}", os) } else { println!("  kernel: {}", os) };
     if !args.is_empty() {
-        println!("  аргументы: «{}»", args);
+        if ru { println!("  аргументы: «{}»", args) } else { println!("  arguments: '{}'", args) };
     }
     // Простая проверка .data/.bss и рекурсии на своём стеке.
     println!("  fib(20) = {}", fib(20));

@@ -4,6 +4,7 @@
 //! Программа связывается под адреса конкретного слота при установке:
 //! так ядру не нужен перемещающий загрузчик ELF.
 
+use mdat_lang::tr;
 use crate::board::Slot;
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -28,7 +29,9 @@ pub fn build(dir: &Path, slot: &Slot) -> Result<PathBuf> {
         slot.text_base,
         slot.data_base
     );
-    eprintln!("mdat: сборка {name} под слот {} (text 0x{:08x}, data 0x{:08x})", slot.index, slot.text_base, slot.data_base);
+    tr!(eprintln,
+        "mdat: building {name} for slot {} (text 0x{:08x}, data 0x{:08x})",
+        "mdat: сборка {name} под слот {} (text 0x{:08x}, data 0x{:08x})", slot.index, slot.text_base, slot.data_base);
     let mut cmd = Command::new("cargo");
     cmd.current_dir(dir)
         .args(["+esp", "build", "--release", "--target", TARGET])
@@ -36,9 +39,9 @@ pub fn build(dir: &Path, slot: &Slot) -> Result<PathBuf> {
         .arg(&target_dir)
         .env("RUSTFLAGS", rustflags);
     apply_esp_env(&mut cmd);
-    let st = cmd.status().context("не удалось запустить cargo")?;
+    let st = cmd.status().context(tr!("could not start cargo", "не удалось запустить cargo"))?;
     if !st.success() {
-        bail!("сборка не удалась");
+        tr!(bail, "build failed", "сборка не удалась");
     }
     Ok(target_dir.join(TARGET).join("release").join(name))
 }
@@ -77,7 +80,7 @@ SECTIONS
 }
 
 pub fn package_name(dir: &Path) -> Result<String> {
-    let toml = std::fs::read_to_string(dir.join("Cargo.toml")).context("в каталоге нет Cargo.toml")?;
+    let toml = std::fs::read_to_string(dir.join("Cargo.toml")).context(tr!("no Cargo.toml in this directory", "в каталоге нет Cargo.toml"))?;
     for line in toml.lines() {
         let l = line.trim();
         if let Some(rest) = l.strip_prefix("name") {
@@ -85,7 +88,7 @@ pub fn package_name(dir: &Path) -> Result<String> {
             return Ok(v.trim_matches('"').to_string());
         }
     }
-    bail!("в Cargo.toml нет имени пакета")
+    tr!(bail, "missing package name in Cargo.toml", "в Cargo.toml нет имени пакета")
 }
 
 /// espup пишет переменные окружения тулчейна в ~/export-esp.sh.

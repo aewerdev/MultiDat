@@ -6,10 +6,11 @@ license = "BSD-3-Clause"
 description = "RCC — Robustly Compactized C: однопроходный компилятор подмножества C/C++ в машинный код Xtensa (ESP32), без кучи"
 
 [dependencies]
+mdat-lang = { path = "../lang" }
 libm = "0.2"
 
 [features]
-std = []
+std = ["mdat-lang/host"]
 
 [[example]]
 name = "rcch"

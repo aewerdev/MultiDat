@@ -3,6 +3,7 @@
 //! Протокол MVP — построчный, поверх консоли sh (см. firmware/esp32/src/kern/loader.rs).
 //! Позже его заменит мультиплексированный протокол mdat-proto из документа.
 
+use mdat_lang::tr;
 use crate::image::Image;
 use anyhow::{bail, Context, Result};
 use serialport::{SerialPort, SerialPortType};
@@ -24,7 +25,7 @@ pub fn list_ports() -> Result<Vec<String>> {
                 u.pid,
                 u.product.clone().unwrap_or_default()
             ),
-            _ => "не USB".into(),
+            _ => tr!("non-USB", "не USB").into(),
         };
         out.push(format!("{:<32} {desc}", p.port_name));
     }
@@ -54,7 +55,7 @@ pub fn detect_port() -> Result<String> {
     // На macOS у каждого устройства есть пара /dev/tty.* и /dev/cu.*; нужен cu.*.
     found.sort_by_key(|n| !n.contains("/cu."));
     found.dedup();
-    found.into_iter().next().context("плата не найдена: подключите её или укажите -p PORT")
+    found.into_iter().next().context(tr!("board not found. Connect it or specify -p PORT", "плата не найдена: подключите её или укажите -p PORT"))
 }
 
 #[derive(Debug, Clone)]
@@ -83,7 +84,7 @@ impl Board {
         let mut port = serialport::new(&name, BAUD)
             .timeout(Duration::from_millis(50))
             .open()
-            .with_context(|| format!("не удалось открыть {name}"))?;
+            .with_context(|| tr!(format, "could not open {name}", "не удалось открыть {name}"))?;
         // На ESP32-DevKit DTR/RTS управляют EN и IO0 через пару транзисторов:
         // EN тянется вниз (сброс), когда активен только RTS. Система при открытии
         // поднимает обе линии, поэтому снимаем сначала RTS, потом DTR — иначе
@@ -108,7 +109,7 @@ impl Board {
             if let Some(pos) = self.rx.iter().position(|&c| c == b'\n') {
                 let line: Vec<u8> = self.rx.drain(..=pos).collect();
                 let s = String::from_utf8_lossy(&line);
-                return Ok(Some(s.trim_end_matches(['\r', '\n']).trim_start_matches("# ").to_string()));
+                return Ok(Some(s.trim_end_matches(['\r', '\n']).trim_start_matches("# ").trim_start_matches("$ ").to_string()));
             }
             if Instant::now() >= deadline {
                 return Ok(None);
@@ -128,14 +129,16 @@ impl Board {
         while Instant::now() < deadline {
             if let Some(l) = self.read_line(deadline - Instant::now())? {
                 if l.starts_with("ERR") {
-                    bail!("плата ответила: {l}");
+                    tr!(bail, "board replied: {l}", "плата ответила: {l}");
                 }
                 if pred(&l) {
                     return Ok(l);
                 }
             }
         }
-        bail!("нет ответа от платы (ждали {what}). Прошита ли MultiDat? Попробуйте `mdat console`.")
+        tr!(bail,
+            "no response from the board (waiting for {what}). Is MultiDat installed? Try mdat console.",
+            "нет ответа от платы (ждали {what}). Прошита ли MultiDat? Попробуйте `mdat console`.")
     }
 
     /// Сырые байты с порта (сначала — уже принятые). 0 — ничего за таймаут порта.
@@ -159,7 +162,7 @@ impl Board {
     pub fn query(&mut self, cmd: &str) -> Result<Vec<String>> {
         self.sync()?;
         self.send_line(cmd)?;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let mut quiet_since = Instant::now();
         let mut buf = [0u8; 512];
         loop {
@@ -172,22 +175,23 @@ impl Board {
                 self.rx.extend_from_slice(&buf[..n]);
                 quiet_since = Instant::now();
             }
-            let at_prompt = self.rx.ends_with(b"\n# ") || self.rx.ends_with(b"\r\n# ");
+            // Приглашение: `# ` у root, `$ ` у обычного пользователя.
+            let at_prompt = [b"\n# ", b"\n$ "].iter().any(|p| self.rx.ends_with(*p));
             if at_prompt && quiet_since.elapsed() > Duration::from_millis(60) {
                 break;
             }
             if Instant::now() > deadline {
-                bail!("плата не закончила вывод команды «{cmd}»");
+                tr!(bail, "board did not finish command '{cmd}'", "плата не закончила вывод команды «{cmd}»");
             }
         }
         let text = String::from_utf8_lossy(&self.rx).replace('\r', "");
         self.rx.clear();
-        let mut lines: Vec<String> = text.lines().map(|l| l.trim_start_matches("# ").to_string()).collect();
+        let mut lines: Vec<String> = text.lines().map(|l| l.trim_start_matches("# ").trim_start_matches("$ ").to_string()).collect();
         // Эхо команды — первая строка; приглашение — последняя.
         if let Some(i) = lines.iter().position(|l| l.trim() == cmd) {
             lines.drain(..=i);
         }
-        while lines.last().is_some_and(|l| l.trim().is_empty() || l.trim() == "#") {
+        while lines.last().is_some_and(|l| l.trim().is_empty() || l.trim() == "#" || l.trim() == "$") {
             lines.pop();
         }
         Ok(lines)
@@ -203,13 +207,15 @@ impl Board {
         for _ in 0..3 {
             self.send_line("echo __MDAT_SYNC__")?;
             if self
-                .expect("синхронизации", Duration::from_millis(1500), |l| l == "__MDAT_SYNC__")
+                .expect(tr!("synchronization", "синхронизации"), Duration::from_millis(1500), |l| l == "__MDAT_SYNC__")
                 .is_ok()
             {
                 return Ok(());
             }
         }
-        bail!("плата не отвечает. Прошита ли MultiDat? Проверьте `mdat console`.")
+        tr!(bail,
+            "board not responding. Is MultiDat installed? Check mdat console.",
+            "плата не отвечает. Прошита ли MultiDat? Проверьте `mdat console`.")
     }
 
     pub fn slots(&mut self) -> Result<Vec<Slot>> {
@@ -217,11 +223,11 @@ impl Board {
         self.send_line("slots")?;
         let mut out = vec![];
         loop {
-            let l = self.expect("списка слотов", Duration::from_secs(2), |l| l.starts_with("SLOT") || l == "END")?;
+            let l = self.expect(tr!("slot list", "списка слотов"), Duration::from_secs(2), |l| l.starts_with("SLOT") || l == "END")?;
             if l == "END" {
                 break;
             }
-            out.push(parse_slot(&l).with_context(|| format!("не разобрать строку «{l}»"))?);
+            out.push(parse_slot(&l).with_context(|| tr!(format, "could not parse '{l}'", "не разобрать строку «{l}»"))?);
         }
         Ok(out)
     }
@@ -234,7 +240,7 @@ impl Board {
             for (i, chunk) in bytes.chunks(64).enumerate() {
                 let hex: String = chunk.iter().map(|b| format!("{b:02x}")).collect();
                 self.send_line(&format!("{tag} {:x} {hex}", i * 64))?;
-                self.expect("подтверждения блока", Duration::from_secs(2), |l| l == "K")?;
+                self.expect(tr!("block acknowledgement", "подтверждения блока"), Duration::from_secs(2), |l| l == "K")?;
             }
         }
         self.send_line(&format!(
@@ -256,20 +262,20 @@ impl Board {
         self.send_line(&format!("put {name}"))?;
         let l = self.expect("READY", Duration::from_secs(2), |l| l.starts_with("READY") || l.starts_with("ERR"))?;
         if l.starts_with("ERR") {
-            anyhow::bail!("плата: {l}");
+            tr!(anyhow::bail, "board: {l}", "плата: {l}");
         }
         for chunk in bytes.chunks(96) {
             let hex: String = chunk.iter().map(|b| format!("{b:02x}")).collect();
             self.send_line(&format!("H {hex}"))?;
-            let l = self.expect("подтверждения блока", Duration::from_secs(2), |l| l == "K" || l.starts_with("ERR"))?;
+            let l = self.expect(tr!("block acknowledgement", "подтверждения блока"), Duration::from_secs(2), |l| l == "K" || l.starts_with("ERR"))?;
             if l.starts_with("ERR") {
-                anyhow::bail!("плата: {l}");
+                tr!(anyhow::bail, "board: {l}", "плата: {l}");
             }
         }
         self.send_line(&format!("E {} {:08x}", bytes.len(), crc32(bytes)))?;
         let l = self.expect("OK", Duration::from_secs(3), |l| l.starts_with("OK") || l.starts_with("ERR"))?;
         if l.starts_with("ERR") {
-            anyhow::bail!("плата: {l}");
+            tr!(anyhow::bail, "board: {l}", "плата: {l}");
         }
         Ok(())
     }

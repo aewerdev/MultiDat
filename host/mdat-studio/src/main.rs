@@ -2,6 +2,7 @@
 //! редактор RCC с проверкой «на лету», запуск в эмуляторе и на плате,
 //! консоль sh, монитор процессов/слотов/tmpfs, прошивка.
 
+use mdat_lang::tr;
 mod ui;
 mod worker;
 
@@ -44,7 +45,7 @@ fn main() -> glib::ExitCode {
         let css = gtk::CssProvider::new();
         css.load_from_string(CSS);
         gtk::style_context_add_provider_for_display(
-            &gdk::Display::default().expect("нет дисплея"),
+            &gdk::Display::default().expect(tr!("no display available", "нет дисплея")),
             &css,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );

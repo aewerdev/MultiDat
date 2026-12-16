@@ -1,4 +1,4 @@
-// Решето Эратосфена: vector<bool> хранится побайтно.
+// Sieve of Eratosthenes. Each vector<bool> element occupies one byte.
 int main() {
     int n = 20000;
     vector<bool> composite(n + 1, false);
@@ -9,6 +9,6 @@ int main() {
         count++;
         for (int j = i * 2; j <= n; j += i) composite[j] = true;
     }
-    printf("Простых чисел до %d: %d (за %d мс)\n", n, count, millis() - t0);
+    printf("Primes up to %d: %d (in %d ms)\n", n, count, millis() - t0);
     return 0;
 }

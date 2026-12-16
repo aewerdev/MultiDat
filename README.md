@@ -6,6 +6,7 @@ UNIX-подобная прошивка для них. Всё написано н
 
 ```
 abi/              mdat-abi: общий ABI ядра и программ (SysTable, сигналы, errno)
+lang/             mdat-lang: выбор языка для платы, RCC, mdat и Studio
 rcc/              RCC — компилятор подмножества C прямо на плате (см. rcc/README.md)
 firmware/esp32/   ядро MultiDat для ESP32 (Xtensa LX6)
   src/kern/       proc, sched_4bsd, kern_synch, kern_clock, kern_sig, kern_exit,
@@ -17,6 +18,22 @@ host/mdat/        хост-утилита: компилятор-конвейер
 host/mdat-studio/ MultiDat Studio — GUI на GTK4/libadwaita (см. host/mdat-studio/README.md)
 userland/mdat-rt/ crt0 + тонкая libc для программ
 userland/hello, userland/clock  примеры программ
+```
+
+## Язык интерфейса
+
+По умолчанию MultiDat использует английский. На плате команда `lang`
+показывает текущий язык. Команды `lang ru` и `lang en` переключают его
+одновременно для USB и SSH до перезагрузки. Чтобы сохранить выбор,
+выполните `sudo lang ru --save` или `sudo lang en --save`.
+После смены языка пересоберите нужный встроенный пример, например
+`rcc httpd.c -r 8080`.
+
+На компьютере язык задаётся независимо от платы при запуске программы.
+
+```sh
+MDAT_LANG=ru host/mdat/target/release/mdat help
+MDAT_LANG=ru host/mdat-studio/target/release/mdat-studio
 ```
 
 ## Быстрый старт (macOS, Intel)
@@ -37,6 +54,52 @@ host/mdat/target/release/mdat console            # sh платы (выход Ctr
 `mdat run` собирает программу rustc'ом прямо в машинный код Xtensa под адреса
 свободного слота (компоновка при установке, без перемещающего загрузчика),
 передаёт код по USB-Serial с CRC-32 и запускает её отдельным процессом.
+
+## SSH на ESP32
+
+Подключите плату к доверенной локальной сети через USB-консоль.
+Команда `sudo wli wifi connect "Имя сети" --pwd` запросит пароль без эха.
+Посмотрите IPv4-адрес командой `wli`. При потере связи плата повторяет
+подключение к сохранённой сети. Ручное отключение отменяет повторы до
+следующего подключения или перезагрузки.
+
+Сервер принимает один ключ Ed25519 для `user`. Прямой вход под `root` и
+вход по паролю отключены. Для `sudo` сначала задайте пароль пользователя
+командой `passwd` в USB-консоли. Закройте консоль перед запуском `mdat sh`.
+
+```sh
+# Создайте ключ, только если у вас ещё нет подходящего.
+ssh-keygen -t ed25519 -f ~/.ssh/multidat_ed25519
+mdat=host/mdat/target/release/mdat
+"$mdat" sh sshd authorize "$(cut -d ' ' -f 1,2 ~/.ssh/multidat_ed25519.pub)"
+"$mdat" sh sshd status
+# Сверьте отпечаток ключа хоста по USB при первом входе.
+"$mdat" sh sshd status | sed -n 's/^host key: //p' | ssh-keygen -lf -
+ip=$("$mdat" sh wli | sed -n 's/.*inet \([0-9.]*\)\/.*/\1/p')
+ssh -i ~/.ssh/multidat_ed25519 "user@$ip"
+ssh -i ~/.ssh/multidat_ed25519 "user@$ip" uptime
+```
+
+Ключи хоста и разрешённый открытый ключ
+сохраняются в секторе настроек flash. После получения адреса по DHCP
+сервер слушает TCP/22. Повторный `sshd authorize` заменяет ключ.
+Команда `sshd off` на USB-консоли отзывает доступ и останавливает сервер.
+
+Доступен один сеанс, интерактивный или с одной командой. Тайм-аут
+бездействия составляет 15 минут. Для выхода используйте `exit` или Ctrl+D.
+SFTP и пересылка портов не поддерживаются. У платы нет изоляции памяти
+процессов. Выдавайте ключ только доверенному оператору.
+
+### Проверка SSH и HTTP на плате
+
+Вместо `<IP>` подставьте адрес из `wli`. В оболочке платы запустите
+`rcc httpd.c -r 8080`, откройте
+`http://<IP>:8080/` и отправьте форму. Отзыв появится в том же терминале.
+Остановите сервер сочетанием Ctrl+C.
+
+Автоматическая проверка требует свободного слота, Python 3, OpenSSH и curl.
+После первого входа и выхода выполните на компьютере
+`python3 firmware/esp32/tests/ssh_http.py <IP> -i ~/.ssh/multidat_ed25519`.
 
 ## RCC: C на самой плате
 
@@ -77,14 +140,15 @@ host/mdat-studio/build.sh && host/mdat-studio/target/release/mdat-studio
   schedcpu с decay-фильтром по loadavg, nice, %CPU с затуханием ccpu.
 * `struct proc`: SIDL/SRUN/SSLEEP/SSTOP/SZOMB, tsleep/wakeup на каналах,
   таймауты, wait/зомби/сироты → init, сигналы (INT, TERM, KILL, STOP, CONT, XCPU…).
-* Жёсткие лимиты: kern.maxproc=9, 6 стеков по 6 КБ с канарейками,
+* Жёсткие лимиты: kern.maxproc=14, 6 стеков по 6 КБ с канарейками
+  (работающий sshd занимает четыре блока, удалённая оболочка ещё один),
   4 слота × (16 КБ IRAM + 8 КБ DRAM), куча процессов 32 КБ, tmpfs 12 КБ;
   мягкие — `rctl` (maxproc, cputime, memoryuse).
 * sysctl (kern.*, vm.*, hw.*), dmesg (msgbuf), uptime/loadavg, ps, kill,
   renice, vmstat; tty в каноническом режиме (^C, ^U, ^D, эхо).
 
 Чего пока нет: защиты памяти (MPU/PID), постоянной файловой системы (tmpfs
-и слоты — в RAM, теряются при перезагрузке), сети, второго ядра ЦП.
+и слоты — в RAM, теряются при перезагрузке), второго ядра ЦП.
 
 ## Известное про плату
 

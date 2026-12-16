@@ -5,6 +5,7 @@
 //! таблицы [`rt_table`]. Все они — экземпляры одной обобщённой прослойки
 //! `shim::<N>`, которая передаёт слова-аргументы в `rcc::rt::call`.
 
+use mdat_lang::tr;
 use super::param::*;
 use super::{kern_exit, kern_synch, subr_heap, tty, with_kernel};
 use rcc::abi::RT_COUNT;
@@ -115,9 +116,9 @@ impl Env for FwEnv {
         });
         let name = core::str::from_utf8(&comm[..n]).unwrap_or("?");
         if code == rcc::abi::err::INDEX {
-            crate::printf!("\n{}: строка {}: {} (индекс {}, размер {})\n", name, line, rt::err_text(code), a, b);
+            tr!(crate::printf, "\n{}: line {}: {} (index {}, size {})\n", "\n{}: строка {}: {} (индекс {}, размер {})\n", name, line, rt::err_text(code), a, b);
         } else if line > 0 {
-            crate::printf!("\n{}: строка {}: {}\n", name, line, rt::err_text(code));
+            tr!(crate::printf, "\n{}: line {}: {}\n", "\n{}: строка {}: {}\n", name, line, rt::err_text(code));
         } else {
             crate::printf!("\n{}: {}\n", name, rt::err_text(code));
         }
@@ -145,6 +146,84 @@ impl Env for FwEnv {
             buf[..n].copy_from_slice(&p.args[..n]);
             n
         })
+    }
+    fn hw(&mut self, op: i32, a: i32, b: i32, s: &[u8], out: &mut [u8]) -> i32 {
+        hw_dispatch(op, a, b, s, out)
+    }
+}
+
+/// Строку — в буфер результата; результат — её длина.
+fn put(out: &mut [u8], s: &[u8]) -> i32 {
+    let n = s.len().min(out.len());
+    out[..n].copy_from_slice(&s[..n]);
+    n as i32
+}
+
+/// Форматированную строку — в буфер результата.
+fn putf(out: &mut [u8], args: core::fmt::Arguments) -> i32 {
+    let mut b = super::subr_prf::StrBuf::<64>::new();
+    let _ = core::fmt::Write::write_fmt(&mut b, args);
+    put(out, b.as_str().as_bytes())
+}
+
+/// Сколько ждать данных от собеседника, прежде чем считать соединение мёртвым.
+const RECV_TIMEOUT_MS: u32 = 20_000;
+const SEND_TIMEOUT_MS: u32 = 20_000;
+const CONNECT_TIMEOUT_MS: u32 = 10_000;
+
+/// Функции `<mtools.h>` (см. `rcc::abi::hw`). Ошибки — `-errno`.
+fn hw_dispatch(op: i32, a: i32, b: i32, s: &[u8], out: &mut [u8]) -> i32 {
+    use super::{gpio, net};
+    use rcc::abi::hw::*;
+    let neg = |e: i32| -e;
+    match op {
+        PIN_MODE => gpio::pin_mode(a, b),
+        DWRITE => gpio::digital_write(a, b),
+        DREAD => gpio::digital_read(a),
+        WIFI_CONNECTED => {
+            let st = net::status();
+            (st.connected && st.ip.is_some()) as i32
+        }
+        WIFI_SSID => put(out, net::status().ssid.as_bytes()),
+        WIFI_IP => match net::status().ip {
+            Some((ip, _)) => putf(out, format_args!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])),
+            None => 0,
+        },
+        WIFI_RSSI => net::status().rssi,
+        WIFI_MAC => {
+            let m = net::status().mac;
+            putf(out, format_args!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]))
+        }
+        TCP_LISTEN => {
+            if !(1..=65535).contains(&a) {
+                return -mdat_abi::errno::EINVAL;
+            }
+            net::so_listen(a as u16).unwrap_or_else(neg)
+        }
+        TCP_ACCEPT => net::so_accept(a, 0).unwrap_or_else(neg),
+        TCP_CONNECT => {
+            let Ok(host) = core::str::from_utf8(s) else { return -mdat_abi::errno::EINVAL };
+            if !(1..=65535).contains(&b) {
+                return -mdat_abi::errno::EINVAL;
+            }
+            match net::resolve(host) {
+                Ok(ip) => net::so_connect(ip, b as u16, CONNECT_TIMEOUT_MS).unwrap_or_else(neg),
+                Err(e) => -e,
+            }
+        }
+        TCP_SEND => net::so_send(a, s, SEND_TIMEOUT_MS).map(|n| n as i32).unwrap_or_else(neg),
+        TCP_RECV => net::so_recv(a, out, RECV_TIMEOUT_MS).map(|n| n as i32).unwrap_or(0),
+        TCP_PEER => match net::so_peer(a) {
+            Some((ip, port)) => putf(out, format_args!("{}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], port)),
+            None => 0,
+        },
+        TCP_CLOSE => {
+            net::so_close(a);
+            0
+        }
+        HOSTNAME => with_kernel(|k| put(out, k.hostname.as_str().as_bytes())),
+        UPTIME => with_kernel(|k| (k.uptime_ms() / 1000) as i32),
+        _ => -mdat_abi::errno::EINVAL,
     }
 }
 
@@ -211,6 +290,7 @@ pub fn rt_table() -> [u32; RT_COUNT] {
         shim::<52> as usize as u32,
         shim::<53> as usize as u32,
         shim::<54> as usize as u32,
-        shim::<55> as usize as u32
+        shim::<55> as usize as u32,
+        shim::<56> as usize as u32,
     ]
 }
